@@ -71,26 +71,26 @@ export function OverviewView({
         </button>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#232A3B] rounded-xl bg-[#121620] divide-y lg:divide-y-0 lg:divide-x divide-[#232A3B]">
-        <div className="p-5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-[#232A3B] border border-[#232A3B] rounded-xl overflow-hidden">
+        <div className="p-4 sm:p-5 bg-[#121620]">
           <p className="text-xs text-slate-400">Dispositivos cadastrados</p>
           <p className="font-display text-2xl font-bold text-white mt-2 tabular-nums">
             {loading ? '—' : devices.length}
           </p>
         </div>
-        <div className="p-5">
+        <div className="p-4 sm:p-5 bg-[#121620]">
           <p className="text-xs text-slate-400">Licenças ativas</p>
           <p className="font-display text-2xl font-bold text-emerald-400 mt-2 tabular-nums">
             {loading ? '—' : activeCount}
           </p>
         </div>
-        <div className="p-5">
+        <div className="p-4 sm:p-5 bg-[#121620]">
           <p className="text-xs text-slate-400">Servidores / DNS</p>
           <p className="font-display text-2xl font-bold text-white mt-2 tabular-nums">
             {loading ? '—' : servers.length}
           </p>
         </div>
-        <div className="p-5">
+        <div className="p-4 sm:p-5 bg-[#121620]">
           <p className="text-xs text-slate-400">Playlists salvas</p>
           <p className="font-display text-2xl font-bold text-white mt-2 tabular-nums">
             {loading ? '—' : playlists.length}

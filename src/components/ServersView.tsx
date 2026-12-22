@@ -351,11 +351,11 @@ export function ServersView({
                     {server.notes && <p className="text-xs text-slate-500">{server.notes}</p>}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => openEdit(server)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       Editar / Trocar DNS
@@ -364,7 +364,7 @@ export function ServersView({
                       type="button"
                       onClick={() => setPendingDelete(server)}
                       aria-label="Excluir servidor"
-                      className="p-2 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -378,12 +378,12 @@ export function ServersView({
 
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pt-safe pb-safe"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-lg bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[#232A3B]">
+          <div className="w-full max-w-lg bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden max-h-[90dvh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#232A3B] shrink-0">
               <h2 className="font-display text-base font-semibold text-white">
                 {editing ? 'Editar servidor / Troca de DNS' : 'Novo servidor'}
               </h2>
@@ -391,13 +391,13 @@ export function ServersView({
                 type="button"
                 onClick={() => setModalOpen(false)}
                 aria-label="Fechar"
-                className="p-1.5 text-slate-400 hover:text-white rounded-md cursor-pointer"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white rounded-md cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
               <div>
                 <label htmlFor="srv-name" className="block text-xs font-medium text-slate-300 mb-1">
                   Nome do servidor
@@ -508,11 +508,11 @@ export function ServersView({
 
       {pendingDelete && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pt-safe pb-safe"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-[#121620] border border-[#232A3B] rounded-xl p-6 space-y-4">
+          <div className="w-full max-w-md bg-[#121620] border border-[#232A3B] rounded-xl p-5 sm:p-6 space-y-4 max-h-[90dvh] overflow-y-auto">
             <h2 className="font-display text-base font-semibold text-white">Remover servidor?</h2>
             <p className="text-sm text-slate-400">
               O servidor <span className="text-white font-medium">{pendingDelete.name}</span> será

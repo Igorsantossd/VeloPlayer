@@ -274,8 +274,108 @@ export function DevicesView({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left border-collapse min-w-[760px]">
+          <>
+            {/* Mobile / small-screen card layout */}
+            <div className="md:hidden divide-y divide-[#232A3B]">
+              {filteredDevices.map((device) => {
+                const state = getDeviceState(device);
+                const serverName = serverMap.get(device.serverId)?.name;
+                return (
+                  <div key={device.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-medium text-sm text-slate-100 truncate">
+                          {device.clientName}
+                        </p>
+                        <p className="text-xs text-slate-400 truncate mt-0.5">
+                          {serverName || 'Sem servidor vinculado'}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-xs font-medium shrink-0 ${STATE_STYLES[state].className}`}
+                      >
+                        {STATE_STYLES[state].label}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-[#0B0E14] border border-[#232A3B] rounded-lg p-3">
+                      <div className="min-w-0">
+                        <p className="text-[11px] text-slate-500">MAC</p>
+                        <p className="font-mono text-slate-200 tabular-nums truncate mt-0.5">
+                          {device.macAddress}
+                        </p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[11px] text-slate-500">Chave</p>
+                        <p className="font-mono text-slate-200 tabular-nums truncate mt-0.5">
+                          {device.deviceKey}
+                        </p>
+                      </div>
+                      <div className="col-span-2 flex items-center justify-between gap-2 pt-1.5 border-t border-[#232A3B]/80">
+                        <span className="text-[11px] text-slate-500">Validade</span>
+                        <span className="font-mono text-slate-300 tabular-nums">
+                          {formatIsoPtBr(device.expiresAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void onRenew(device, 30)}
+                        className="min-h-[40px] px-3 text-xs font-mono text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer"
+                      >
+                        +30d
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(device)}
+                        aria-label="Copiar dados"
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-300 bg-[#0B0E14] border border-[#232A3B] rounded-lg cursor-pointer"
+                      >
+                        {copiedId === device.id ? (
+                          <Check className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onToggleStatus(device)}
+                        aria-label={device.status === 'active' ? 'Suspender' : 'Reativar'}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-300 bg-[#0B0E14] border border-[#232A3B] rounded-lg cursor-pointer"
+                      >
+                        {device.status === 'active' ? (
+                          <PauseCircle className="w-4 h-4" />
+                        ) : (
+                          <PlayCircle className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(device)}
+                        aria-label="Editar"
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-300 bg-[#0B0E14] border border-[#232A3B] rounded-lg cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDelete(device)}
+                        aria-label="Excluir"
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-300 hover:text-rose-400 bg-[#0B0E14] border border-[#232A3B] rounded-lg cursor-pointer ml-auto"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Tablet / desktop table layout */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse min-w-[720px]">
               <thead>
                 <tr className="border-b border-[#232A3B] text-xs font-medium text-slate-400">
                   <th className="py-3 px-4">Cliente</th>
@@ -377,17 +477,18 @@ export function DevicesView({
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
       </div>
 
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pt-safe pb-safe"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xl bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden max-h-[90vh] flex flex-col">
+          <div className="w-full max-w-xl bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden max-h-[90dvh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#232A3B]">
               <h2 className="font-display text-base font-semibold text-white">
                 {editing ? 'Editar dispositivo' : 'Novo dispositivo'}
@@ -613,11 +714,11 @@ export function DevicesView({
 
       {pendingDelete && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pt-safe pb-safe"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-[#121620] border border-[#232A3B] rounded-xl p-6 space-y-4">
+          <div className="w-full max-w-md bg-[#121620] border border-[#232A3B] rounded-xl p-5 sm:p-6 space-y-4 max-h-[90dvh] overflow-y-auto">
             <h2 className="font-display text-base font-semibold text-white">Remover dispositivo?</h2>
             <p className="text-sm text-slate-400">
               O cadastro de <span className="text-white font-medium">{pendingDelete.clientName}</span>{' '}

@@ -168,7 +168,7 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
 
           <div>
             <p className="text-xs font-medium text-slate-300 mb-2">Cor de destaque</p>
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
               {(Object.keys(ACCENT_PRESETS) as AccentKey[]).map((key) => {
                 const preset = ACCENT_PRESETS[key];
                 const selected = draft.accentColor === key;

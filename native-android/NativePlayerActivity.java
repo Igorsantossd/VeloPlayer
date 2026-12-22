@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -18,6 +19,8 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -279,6 +282,32 @@ public class NativePlayerActivity extends AppCompatActivity {
         errorOverlay.addView(errorActions);
         root.addView(errorOverlay);
 
+        // Keep controls safely inside camera cutouts, notches, and TV overscan edges
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            Insets safe = insets.getInsets(
+                    WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.systemBars()
+            );
+            int baseH = dp(14);
+            int baseV = dp(12);
+            if (topBar != null) {
+                topBar.setPadding(
+                        baseH + safe.left,
+                        baseV + safe.top,
+                        baseH + safe.right,
+                        baseV
+                );
+            }
+            if (errorOverlay != null) {
+                errorOverlay.setPadding(
+                        dp(24) + safe.left,
+                        dp(24) + safe.top,
+                        dp(24) + safe.right,
+                        dp(24) + safe.bottom
+                );
+            }
+            return insets;
+        });
+
         setContentView(root);
     }
 
@@ -288,10 +317,27 @@ public class NativePlayerActivity extends AppCompatActivity {
         btn.setAllCaps(false);
         btn.setTextColor(Color.WHITE);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        btn.setPadding(dp(14), dp(8), dp(14), dp(8));
-        btn.setMinHeight(dp(38));
-        btn.setMinimumHeight(dp(38));
-        btn.setBackground(roundedBg(bgColor, 8, Color.argb(65, 255, 255, 255)));
+        btn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        btn.setMinHeight(dp(44));
+        btn.setMinimumHeight(dp(44));
+        btn.setMinWidth(dp(44));
+        btn.setMinimumWidth(dp(44));
+        btn.setFocusable(true);
+        btn.setFocusableInTouchMode(false);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(
+                new int[] { android.R.attr.state_focused },
+                roundedBg(bgColor, 8, Color.WHITE)
+        );
+        states.addState(
+                new int[] { android.R.attr.state_pressed },
+                roundedBg(bgColor, 8, Color.argb(180, 255, 255, 255))
+        );
+        states.addState(
+                new int[] {},
+                roundedBg(bgColor, 8, Color.argb(65, 255, 255, 255))
+        );
+        btn.setBackground(states);
         return btn;
     }
 

@@ -470,25 +470,31 @@ export function MediaPlayerView({
       )}
 
       <div
-        className={`grid grid-cols-1 gap-4 items-start ${
-          kioskMode ? 'md:grid-cols-12' : 'xl:grid-cols-12 gap-6'
+        className={`grid grid-cols-1 gap-3 sm:gap-4 items-start ${
+          kioskMode ? 'sm:grid-cols-12' : 'xl:grid-cols-12 xl:gap-6'
         }`}
       >
-        <div className={kioskMode ? 'md:col-span-7 lg:col-span-8 space-y-2' : 'xl:col-span-8 space-y-3'}>
+        <div
+          className={
+            kioskMode ? 'sm:col-span-7 lg:col-span-8 space-y-2 min-w-0' : 'xl:col-span-8 space-y-3 min-w-0'
+          }
+        >
           <div
             ref={playerShellRef}
-            className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#07090D] border border-[#232A3B]"
+            className={`relative aspect-video w-full rounded-xl overflow-hidden bg-[#07090D] border border-[#232A3B] ${
+              kioskMode ? 'min-h-[190px] max-h-[50dvh] sm:max-h-[calc(100dvh-116px)]' : ''
+            }`}
           >
             {activeItem ? (
               nativePlayerAvailable ? (
                 <div
-                  className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center"
+                  className="relative w-full h-full flex flex-col items-center justify-center p-4 sm:p-6 text-center overflow-y-auto"
                   style={{
                     background: `radial-gradient(circle at 25% 25%, ${accent.soft}, transparent 55%), radial-gradient(circle at 80% 80%, rgba(30,41,59,0.5), transparent 55%), #07090D`,
                   }}
                 >
-                  <div className="max-w-md space-y-4">
-                    <p className="text-xs font-medium text-emerald-400">
+                  <div className="max-w-md w-full space-y-2.5 sm:space-y-4">
+                    <p className="text-[11px] sm:text-xs font-medium text-emerald-400">
                       Reprodutor nativo Android · ExoPlayer (Media3)
                     </p>
                     <div>
@@ -655,7 +661,7 @@ export function MediaPlayerView({
               )
             ) : (
               <div
-                className="relative w-full h-full flex items-center justify-center p-6 text-center"
+                className="relative w-full h-full flex items-center justify-center p-4 sm:p-6 text-center overflow-y-auto"
                 style={{
                   background: `radial-gradient(circle at 25% 25%, ${accent.soft}, transparent 55%), radial-gradient(circle at 80% 80%, rgba(30,41,59,0.5), transparent 55%), #07090D`,
                 }}
@@ -670,13 +676,13 @@ export function MediaPlayerView({
                   />
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/90 via-[#07090D]/55 to-[#07090D]/45" />
-                <div className="relative z-10 max-w-md space-y-4">
+                <div className="relative z-10 max-w-md w-full space-y-2.5 sm:space-y-4">
                   <div className="flex justify-center">
                     <BrandLogo
                       logoUrl={branding.logoUrl}
                       appName={branding.appName}
                       accentPrimary={accent.primary}
-                      size="lg"
+                      size="md"
                     />
                   </div>
                   {importLoading ? (
@@ -789,19 +795,19 @@ export function MediaPlayerView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400 px-1">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] sm:text-xs text-slate-400 px-1">
             <p className="max-w-2xl">
               {branding.disclaimerText ||
                 'Este reprodutor não fornece conteúdo pré-instalado. Use apenas listas próprias ou autorizadas.'}
             </p>
-            <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] sm:text-xs">
               {deviceIdentity && (
-                <span className="font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                <span className="font-mono text-slate-300 tabular-nums break-all sm:break-normal">
                   MAC {deviceIdentity.macAddress} · Chave {deviceIdentity.deviceKey}
                 </span>
               )}
               {branding.supportContact && (
-                <span className="font-medium text-slate-300 whitespace-nowrap">
+                <span className="font-medium text-slate-300 break-words">
                   Suporte: {branding.supportContact}
                 </span>
               )}
@@ -811,10 +817,12 @@ export function MediaPlayerView({
 
         <div
           className={`${
-            kioskMode ? 'md:col-span-5 lg:col-span-4 max-h-[calc(100vh-88px)]' : 'xl:col-span-4 max-h-[580px]'
-          } bg-[#121620] border border-[#232A3B] rounded-xl flex flex-col`}
+            kioskMode
+              ? 'sm:col-span-5 lg:col-span-4 max-h-[55dvh] sm:max-h-[calc(100dvh-76px)]'
+              : 'xl:col-span-4 max-h-[60dvh] xl:max-h-[580px]'
+          } min-w-0 bg-[#121620] border border-[#232A3B] rounded-xl flex flex-col`}
         >
-          <div className="p-4 border-b border-[#232A3B] space-y-3">
+          <div className="p-3 sm:p-4 border-b border-[#232A3B] space-y-2.5 sm:space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-semibold text-white">
@@ -891,7 +899,7 @@ export function MediaPlayerView({
                   return (
                     <div
                       key={item.id}
-                      className={`flex items-center gap-3 px-4 py-3 ${
+                      className={`flex items-center gap-2 px-3 sm:px-4 py-2 ${
                         isSelected ? 'bg-white/[0.06]' : 'hover:bg-white/[0.03]'
                       }`}
                     >
@@ -904,7 +912,7 @@ export function MediaPlayerView({
                           }
                           setSelectedId(item.id);
                         }}
-                        className="flex-1 min-w-0 text-left flex items-center gap-3 cursor-pointer"
+                        className="flex-1 min-w-0 min-h-[44px] text-left flex items-center gap-2.5 sm:gap-3 cursor-pointer"
                       >
                         <div
                           className="w-8 h-8 rounded-md bg-[#0B0E14] border border-[#232A3B] flex items-center justify-center shrink-0 text-xs font-semibold"
@@ -927,7 +935,7 @@ export function MediaPlayerView({
                           )
                         }
                         aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
-                        className={`p-2 rounded-md shrink-0 cursor-pointer ${
+                        className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-md shrink-0 cursor-pointer ${
                           isFav ? 'text-rose-400' : 'text-slate-500 hover:text-slate-200'
                         }`}
                       >
@@ -1000,12 +1008,12 @@ export function MediaPlayerView({
 
       {isImportOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 pt-safe pb-safe"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-lg bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[#232A3B]">
+          <div className="w-full max-w-lg bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden max-h-[90dvh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#232A3B] shrink-0">
               <h2 className="font-display text-base font-semibold text-white">
                 Carregar lista autorizada
               </h2>
@@ -1013,13 +1021,13 @@ export function MediaPlayerView({
                 type="button"
                 onClick={() => setIsImportOpen(false)}
                 aria-label="Fechar"
-                className="p-1.5 text-slate-400 hover:text-white rounded-md cursor-pointer"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white rounded-md cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="px-5 pt-4">
+            <div className="px-5 pt-4 shrink-0">
               <div className="flex items-center gap-1 p-1 bg-[#0B0E14] rounded-lg border border-[#232A3B]">
                 {(
                   [
@@ -1035,7 +1043,7 @@ export function MediaPlayerView({
                       setImportTab(key);
                       setImportError('');
                     }}
-                    className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                    className={`flex-1 min-h-[38px] px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
                       importTab === key ? 'bg-[#1D2433] text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -1045,7 +1053,7 @@ export function MediaPlayerView({
               </div>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto">
               {importTab === 'url' && (
                 <form
                   onSubmit={(e) => {
