@@ -153,7 +153,7 @@ public class NativePlayerPlugin extends Plugin {
         String rawUrl = call.getString("url", "");
         String title = call.getString("title", "Reprodução");
         String group = call.getString("group", "");
-        boolean coverFit = Boolean.TRUE.equals(call.getBoolean("coverFit", false));
+        boolean coverFit = !Boolean.FALSE.equals(call.getBoolean("coverFit", true));
 
         if (!isValidHttpUrl(rawUrl)) {
             call.reject("Apenas URLs HTTP ou HTTPS válidas podem ser abertas no player nativo.");

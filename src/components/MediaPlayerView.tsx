@@ -240,13 +240,11 @@ export function MediaPlayerView({
   const [isMuted, setIsMuted] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [playbackError, setPlaybackError] = useState('');
-  const [coverFit, setCoverFit] = useState(false);
+  const [coverFit, setCoverFit] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
   const [backdropFailed, setBackdropFailed] = useState(false);
 
   const nativePlayerAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
-  const [nativeAutoOpen, setNativeAutoOpen] = useState(true);
-  const [nativeLaunching, setNativeLaunching] = useState(false);
   const [nativeError, setNativeError] = useState('');
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ITEMS);
   const lastKioskLoadKeyRef = useRef<string | null>(null);
@@ -262,20 +260,17 @@ export function MediaPlayerView({
 
   const openInNativePlayer = async (item: PlaylistItem) => {
     setNativeError('');
-    setNativeLaunching(true);
     try {
       await playWithNativeExoPlayer({
         url: item.url,
         title: item.name,
         group: item.group,
-        coverFit,
+        coverFit: true,
       });
     } catch (err) {
       setNativeError(
         err instanceof Error ? err.message : 'Não foi possível abrir o player nativo.',
       );
-    } finally {
-      setNativeLaunching(false);
     }
   };
 
@@ -620,10 +615,12 @@ export function MediaPlayerView({
   };
 
   const handleCardSelect = (item: PlaylistItem) => {
-    setSelectedId(item.id);
-    if (nativePlayerAvailable && nativeAutoOpen) {
+    if (nativePlayerAvailable) {
+      setSelectedId(null);
       void openInNativePlayer(item);
+      return;
     }
+    setSelectedId(item.id);
   };
 
   const handleFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1227,77 +1224,24 @@ export function MediaPlayerView({
 
             {/* RIGHT SIDE: Slim active stream bar + scrollable grid stage */}
             <section className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col">
-              {/* Ultra-compact floating stream bar for Native ExoPlayer APK */}
-              {activeItem && nativePlayerAvailable && (
+              {/* Show only a slim dismissible alert if launching the native player fails */}
+              {nativePlayerAvailable && nativeError && (
                 <div
-                  className="shrink-0 px-3 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2.5"
-                  style={{
-                    background: `linear-gradient(90deg, ${accent.soft}, rgba(10,14,23,0.95) 55%)`,
-                  }}
+                  className="shrink-0 px-3 py-2 border-b border-rose-500/30 bg-rose-950/60 flex items-center justify-between gap-2.5"
+                  role="alert"
                 >
-                  <div className="min-w-0 flex-1 flex items-center gap-2.5">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <p className="text-xs sm:text-sm font-semibold text-white truncate">
-                          {activeItem.name}
-                        </p>
-                        {detectStreamQuality(activeItem.name) && (
-                          <span
-                            className="font-mono text-[10px] font-bold shrink-0"
-                            style={{ color: accent.text }}
-                          >
-                            {detectStreamQuality(activeItem.name)}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-400 truncate">
-                        {activeItem.group}
-                        {nativeError ? (
-                          <span className="text-rose-400 ml-2">{nativeError}</span>
-                        ) : null}
-                      </p>
-                    </div>
+                  <div className="min-w-0 flex items-center gap-2 text-xs text-rose-200">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span className="truncate">{nativeError}</span>
                   </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={nativeLaunching}
-                      onClick={() => void openInNativePlayer(activeItem)}
-                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                      style={{
-                        backgroundColor: accent.primary,
-                        boxShadow: `0 0 18px ${accent.soft}`,
-                      }}
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      {nativeLaunching ? 'Abrindo...' : 'Reproduzir'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCoverFit((v) => !v)}
-                      className="hidden sm:inline-flex min-h-[36px] items-center px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-white/[0.06] border border-white/[0.1] hover:border-white/25 rounded-lg cursor-pointer whitespace-nowrap"
-                    >
-                      {coverFit ? 'Preencher' : 'Ajustar'}
-                    </button>
-                    <label className="hidden xl:inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer whitespace-nowrap ml-1">
-                      <input
-                        type="checkbox"
-                        checked={nativeAutoOpen}
-                        onChange={(e) => setNativeAutoOpen(e.target.checked)}
-                        className="rounded border-slate-600 bg-[#06090F]"
-                      />
-                      Auto
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(null)}
-                      aria-label="Fechar barra de reprodução"
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNativeError('')}
+                    aria-label="Fechar aviso de erro"
+                    className="min-h-[32px] min-w-[32px] flex items-center justify-center text-rose-300 hover:text-white rounded-lg cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 

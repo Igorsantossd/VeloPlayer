@@ -84,6 +84,10 @@ jobs:
           cp native-android/NativePlayerPlugin.java android/app/src/main/java/com/veloplayer/app/NativePlayerPlugin.java
           cp native-android/NativePlayerActivity.java android/app/src/main/java/com/veloplayer/app/NativePlayerActivity.java
 
+          # Apply official VeloPlayer app icons & Android TV Leanback banner
+          find android/app/src/main/res -type f \( -name "ic_launcher*" -o -name "tv_banner*" \) -delete
+          cp -r native-android/res/. android/app/src/main/res/
+
           node -e '
             const fs = require("fs");
 
@@ -116,7 +120,7 @@ jobs:
               fs.writeFileSync(mainActivityFile, mainJava, "utf8");
             }
 
-            // 2. Patch AndroidManifest.xml (cleartext + INTERNET + landscape + NativePlayerActivity)
+            // 2. Patch AndroidManifest.xml (cleartext + INTERNET + landscape + Leanback + icons + NativePlayerActivity)
             const manifestFile = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestFile, "utf8");
             if (!xml.includes("android.permission.INTERNET")) {
@@ -135,6 +139,24 @@ jobs:
               xml = xml.replace(
                 /<application(\s|>)/,
                 `<application android:usesCleartextTraffic="true"$1`
+              );
+            }
+            if (!xml.includes("android:banner=")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:banner="@drawable/tv_banner"$1`
+              );
+            }
+            if (!xml.includes("android:icon=")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:icon="@mipmap/ic_launcher"$1`
+              );
+            }
+            if (!xml.includes("android:roundIcon=")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:roundIcon="@mipmap/ic_launcher_round"$1`
               );
             }
             if (!xml.includes("android.intent.category.LEANBACK_LAUNCHER")) {
@@ -166,7 +188,7 @@ jobs:
               fs.writeFileSync(rootGradleFile, rootGradle, "utf8");
             }
 
-            // 4. Add AndroidX Media3 ExoPlayer dependencies to android/app/build.gradle
+            // 4. Add AndroidX Media3 ExoPlayer dependencies and optional release signing config
             const appGradleFile = "android/app/build.gradle";
             let gradle = fs.readFileSync(appGradleFile, "utf8");
             if (!gradle.includes("androidx.media3:media3-exoplayer")) {
@@ -181,8 +203,27 @@ jobs:
               }
               const idx = depMatches[depMatches.length - 1].index + depMatches[depMatches.length - 1][0].length;
               gradle = gradle.slice(0, idx) + "\n" + media3Deps + gradle.slice(idx);
-              fs.writeFileSync(appGradleFile, gradle, "utf8");
             }
+            if (!gradle.includes("signingConfigs")) {
+              const signingBlock = `    signingConfigs {
+        release {
+            def ksPath = System.getenv("VELOPLAYER_KEYSTORE_PATH")
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+`;
+              gradle = gradle.replace(/(android\s*\{)/, `$1\n${signingBlock}`);
+              gradle = gradle.replace(
+                /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+                `$1\n            if (System.getenv("VELOPLAYER_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            debuggable false`
+              );
+            }
+            fs.writeFileSync(appGradleFile, gradle, "utf8");
 
             // 5. Increase Gradle HTTP timeouts for reliable artifact downloads
             const gradlePropsFile = "android/gradle.properties";
@@ -212,16 +253,43 @@ jobs:
             fi
           fi
 
-      - name: Build debug APK
+      - name: Prepare optional release keystore from GitHub Secrets
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KS_FILE="$RUNNER_TEMP/veloplayer-release.keystore"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+            echo "VELOPLAYER_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "signed_release=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured from GitHub Secrets."
+          else
+            echo "signed_release=false" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets set — building debug APK fallback."
+          fi
+
+      - name: Build Android APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
+          TASK="assembleDebug"
+          if [ "${{ steps.keystore.outputs.signed_release }}" = "true" ]; then
+            TASK="assembleRelease"
+          fi
           set +e
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
           STATUS=${PIPESTATUS[0]}
           if [ $STATUS -ne 0 ]; then
             echo "=== Primeira tentativa falhou, tentando novamente (download de dependências) ==="
-            ./gradlew assembleDebug --no-daemon --refresh-dependencies --stacktrace 2>&1 | tee /tmp/gradle-build.log
+            ./gradlew "$TASK" --no-daemon --refresh-dependencies --stacktrace 2>&1 | tee /tmp/gradle-build.log
             STATUS=${PIPESTATUS[0]}
           fi
           if [ $STATUS -ne 0 ]; then
@@ -230,7 +298,16 @@ jobs:
             exit $STATUS
           fi
 
-      - name: Upload APK artifact
+      - name: Upload signed release APK artifact
+        if: steps.keystore.outputs.signed_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VeloPlayer-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
+
+      - name: Upload debug APK artifact
+        if: steps.keystore.outputs.signed_release != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: VeloPlayer-debug-apk

@@ -64,14 +64,14 @@ public class NativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_COVER_FIT = "veloplayer_extra_cover_fit";
 
     private static final int[] RESIZE_MODES = new int[] {
-            AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            AspectRatioFrameLayout.RESIZE_MODE_FILL,
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
-            AspectRatioFrameLayout.RESIZE_MODE_FILL
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
     };
     private static final String[] RESIZE_LABELS = new String[] {
-            "Ajustar",
+            "Preencher",
             "Zoom",
-            "Preencher"
+            "Ajustar"
     };
 
     private static final ExecutorService PROBE_EXECUTOR = Executors.newSingleThreadExecutor();
@@ -127,8 +127,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         streamGroup = intent != null && intent.getStringExtra(EXTRA_GROUP) != null
                 ? intent.getStringExtra(EXTRA_GROUP)
                 : "";
-        boolean initialCoverFit = intent != null && intent.getBooleanExtra(EXTRA_COVER_FIT, false);
-        resizeModeIndex = initialCoverFit ? 1 : 0;
+        boolean initialCoverFit = intent == null || intent.getBooleanExtra(EXTRA_COVER_FIT, true);
+        resizeModeIndex = initialCoverFit ? 0 : 2;
 
         attempts = buildAttempts(streamUrl);
         currentAttemptIndex = 0;
