@@ -60,14 +60,13 @@ jobs:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-${{ github.repository }}
 
-      - name: Install Capacitor Android packages
-        run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+      - name: Install Capacitor Android packages (pinned v7)
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Add Android platform, integrate ExoPlayer native player and sync
         run: |
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          rm -rf android
+          npx cap add android
           npx cap sync android
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
 
@@ -88,27 +87,28 @@ jobs:
               );
             }
             if (!mainJava.includes("registerPlugin(NativePlayerPlugin.class)")) {
-              if (/protected\s+void\s+onCreate\s*\(|public\s+void\s+onCreate\s*\(/.test(mainJava)) {
+              if (/(protected|public)\s+void\s+onCreate\s*\(/.test(mainJava)) {
                 mainJava = mainJava.replace(
                   /(super\.onCreate\s*\([^)]*\)\s*;)/,
                   "registerPlugin(NativePlayerPlugin.class);\n        $1"
                 );
-              } else {
+              } else if (/public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*\}/.test(mainJava)) {
                 mainJava = mainJava.replace(
                   /public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*\}/,
                   `public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativePlayerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n}`
                 );
-                if (!mainJava.includes("registerPlugin(NativePlayerPlugin.class)")) {
-                  mainJava = mainJava.replace(
-                    /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)/,
-                    `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativePlayerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n`
-                  );
-                }
+              } else {
+                mainJava = mainJava.replace(
+                  /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)/,
+                  `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativePlayerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n`
+                );
               }
               fs.writeFileSync(mainActivityFile, mainJava, "utf8");
             }
+            console.log("=== MainActivity.java ===");
+            console.log(mainJava);
 
-            // 2. Patch AndroidManifest.xml (cleartext + INTERNET + NativePlayerActivity)
+            // 2. Patch AndroidManifest.xml (cleartext + INTERNET + landscape + NativePlayerActivity)
             const manifestFile = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestFile, "utf8");
             if (!xml.includes("android.permission.INTERNET")) {
@@ -134,20 +134,30 @@ jobs:
               );
             }
             fs.writeFileSync(manifestFile, xml, "utf8");
+            console.log("=== AndroidManifest.xml ===");
+            console.log(xml);
 
             // 3. Add AndroidX Media3 ExoPlayer dependencies to android/app/build.gradle
             const appGradleFile = "android/app/build.gradle";
             let gradle = fs.readFileSync(appGradleFile, "utf8");
             if (!gradle.includes("androidx.media3:media3-exoplayer")) {
               const media3Deps = [
-                "    implementation \"androidx.media3:media3-exoplayer:1.4.1\"",
-                "    implementation \"androidx.media3:media3-exoplayer-hls:1.4.1\"",
-                "    implementation \"androidx.media3:media3-ui:1.4.1\"",
-                "    implementation \"androidx.media3:media3-datasource:1.4.1\"",
+                "    implementation \"androidx.media3:media3-common:1.5.1\"",
+                "    implementation \"androidx.media3:media3-exoplayer:1.5.1\"",
+                "    implementation \"androidx.media3:media3-exoplayer-hls:1.5.1\"",
+                "    implementation \"androidx.media3:media3-ui:1.5.1\"",
+                "    implementation \"androidx.media3:media3-datasource:1.5.1\"",
               ].join("\n");
-              gradle = gradle.replace(/dependencies\s*\{/, `dependencies {\n${media3Deps}`);
+              const depMatches = [...gradle.matchAll(/^dependencies\s*\{/gm)];
+              if (depMatches.length === 0) {
+                throw new Error("Could not find top-level dependencies block in android/app/build.gradle");
+              }
+              const idx = depMatches[depMatches.length - 1].index + depMatches[depMatches.length - 1][0].length;
+              gradle = gradle.slice(0, idx) + "\n" + media3Deps + gradle.slice(idx);
               fs.writeFileSync(appGradleFile, gradle, "utf8");
             }
+            console.log("=== android/app/build.gradle ===");
+            console.log(gradle);
           '
 
       - name: Accept Android SDK licenses and ensure target platform
@@ -159,8 +169,12 @@ jobs:
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
             COMPILE_SDK="$(grep -oE 'compileSdkVersion\s*=\s*[0-9]+' android/variables.gradle | grep -oE '[0-9]+' | head -n 1 || true)"
+            echo "Detected compileSdkVersion=$COMPILE_SDK"
             if [ -n "$COMPILE_SDK" ] && [ ! -d "$ANDROID_SDK_ROOT/platforms/android-$COMPILE_SDK" ]; then
               "$SDKMANAGER" "platforms;android-$COMPILE_SDK"
+            fi
+            if [ -n "$COMPILE_SDK" ]; then
+              "$SDKMANAGER" "build-tools;${COMPILE_SDK}.0.0" || true
             fi
           fi
 
@@ -168,7 +182,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

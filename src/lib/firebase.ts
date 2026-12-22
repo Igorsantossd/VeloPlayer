@@ -1,12 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
-  createUserWithEmailAndPassword,
   getAuth,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
-  updateProfile,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -77,23 +75,6 @@ export async function testConnection(): Promise<void> {
       console.error('Verifique a configuração do Firebase: cliente offline.');
     }
   }
-}
-
-export async function registerAdminAccount(
-  email: string,
-  password: string,
-  displayName?: string,
-): Promise<User> {
-  const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  if (displayName?.trim()) {
-    await updateProfile(credential.user, { displayName: displayName.trim().slice(0, 60) });
-  }
-  try {
-    await sendEmailVerification(credential.user);
-  } catch {
-    // Non-fatal
-  }
-  return credential.user;
 }
 
 export async function loginAdminAccount(email: string, password: string): Promise<User> {

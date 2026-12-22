@@ -1,9 +1,8 @@
 import { useState } from 'react';
-import { Check, Copy, LogIn, MonitorPlay, ShieldCheck, UserPlus } from 'lucide-react';
+import { Check, Copy, LogIn, MonitorPlay, ShieldCheck } from 'lucide-react';
 import {
   formatAuthError,
   loginAdminAccount,
-  registerAdminAccount,
   sendAdminPasswordReset,
 } from '../lib/firebase';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
@@ -15,14 +14,12 @@ interface AuthGateProps {
   onOpenDevicePlayer: () => void;
 }
 
-type AuthMode = 'login' | 'register' | 'reset';
+type AuthMode = 'login' | 'reset';
 
 export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>('login');
-  const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -45,11 +42,6 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
     setError('');
     setNotice('');
 
-    if (mode === 'register' && password !== confirmPassword) {
-      setError('As senhas digitadas não coincidem.');
-      return;
-    }
-
     if (mode !== 'reset' && password.length < 6) {
       setError('A senha deve ter pelo menos 6 caracteres.');
       return;
@@ -59,9 +51,6 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
     try {
       if (mode === 'login') {
         await loginAdminAccount(email, password);
-      } else if (mode === 'register') {
-        await registerAdminAccount(email, password, displayName);
-        setNotice('Conta criada! Enviamos um link de confirmação para o seu e-mail.');
       } else {
         await sendAdminPasswordReset(email);
         setNotice('Link de redefinição de senha enviado para o seu e-mail.');
@@ -187,54 +176,11 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
                   Painel Administrativo
                 </h2>
                 <p className="text-sm text-slate-400 mt-1">
-                  Entre ou cadastre seu próprio e-mail e senha de administrador.
+                  Acesso exclusivo para administradores cadastrados.
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 p-1 bg-[#0B0E14] border border-[#232A3B] rounded-lg">
-                {(
-                  [
-                    ['login', 'Entrar'],
-                    ['register', 'Criar conta'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      setMode(key);
-                      setError('');
-                      setNotice('');
-                    }}
-                    className={`flex-1 px-3 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                      mode === key || (mode === 'reset' && key === 'login')
-                        ? 'bg-[#1F2637] text-white'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
               <form onSubmit={handleSubmit} className="space-y-3.5">
-                {mode === 'register' && (
-                  <div>
-                    <label htmlFor="admin-name" className="block text-xs font-medium text-slate-300 mb-1">
-                      Nome do administrador
-                    </label>
-                    <input
-                      id="admin-name"
-                      type="text"
-                      maxLength={60}
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Ex.: Igor"
-                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
-                    />
-                  </div>
-                )}
-
                 <div>
                   <label htmlFor="admin-email" className="block text-xs font-medium text-slate-300 mb-1">
                     Usuário (e-mail)
@@ -264,32 +210,10 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
                       type="password"
                       required
                       minLength={6}
-                      autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                      autoComplete="current-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Mínimo 6 caracteres"
-                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
-                    />
-                  </div>
-                )}
-
-                {mode === 'register' && (
-                  <div>
-                    <label
-                      htmlFor="admin-confirm"
-                      className="block text-xs font-medium text-slate-300 mb-1"
-                    >
-                      Confirmar senha
-                    </label>
-                    <input
-                      id="admin-confirm"
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Repita a senha"
+                      placeholder="Digite sua senha"
                       className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
                     />
                   </div>
@@ -312,17 +236,15 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
                   disabled={submitting}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                 >
-                  {mode === 'register' ? <UserPlus className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
+                  <LogIn className="w-4 h-4" />
                   {submitting
                     ? 'Aguarde...'
-                    : mode === 'register'
-                      ? 'Cadastrar administrador'
-                      : mode === 'reset'
-                        ? 'Enviar link de recuperação'
-                        : 'Entrar no painel'}
+                    : mode === 'reset'
+                      ? 'Enviar link de recuperação'
+                      : 'Entrar no painel'}
                 </button>
 
-                {mode === 'login' && (
+                {mode === 'login' ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -334,9 +256,7 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
                   >
                     Esqueci minha senha
                   </button>
-                )}
-
-                {mode === 'reset' && (
+                ) : (
                   <button
                     type="button"
                     onClick={() => {

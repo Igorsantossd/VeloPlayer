@@ -1,9 +1,8 @@
 package com.veloplayer.app;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
-
-import androidx.appcompat.app.AppCompatActivity;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -47,7 +46,7 @@ public class NativePlayerPlugin extends Plugin {
             return;
         }
 
-        AppCompatActivity activity = getActivity();
+        Activity activity = getActivity();
         if (activity == null) {
             call.reject("Atividade Android indisponível no momento.");
             return;
