@@ -1,10 +1,6 @@
 import type { PlaylistItem } from '../types';
 import { isValidHttpUrl } from './validators';
 
-/**
- * Parses a user-supplied M3U/M3U8 playlist text strictly in the browser.
- * Only accepts valid http/https stream URLs and never scrapes external websites.
- */
 export function parseM3uText(content: string): PlaylistItem[] {
   const lines = content
     .replace(/^\uFEFF/, '')
@@ -22,7 +18,6 @@ export function parseM3uText(content: string): PlaylistItem[] {
       const groupMatch = line.match(/group-title="([^"]*)"/i);
       const logoMatch = line.match(/tvg-logo="([^"]*)"/i);
       const commaIndex = line.lastIndexOf(',');
-
       pendingGroup = groupMatch?.[1]?.trim() || 'Geral';
       const candidateLogo = logoMatch?.[1]?.trim();
       pendingLogo = candidateLogo && isValidHttpUrl(candidateLogo) ? candidateLogo : undefined;
@@ -30,9 +25,7 @@ export function parseM3uText(content: string): PlaylistItem[] {
       continue;
     }
 
-    if (line.startsWith('#')) {
-      continue;
-    }
+    if (line.startsWith('#')) continue;
 
     if (isValidHttpUrl(line)) {
       const fallbackName = (() => {

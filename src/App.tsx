@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { doc, getDoc } from 'firebase/firestore';
 import {
   Check,
   Copy,
@@ -10,12 +11,24 @@ import {
   Palette,
   RefreshCw,
   Server,
+  ShieldAlert,
   Tv,
   X,
 } from 'lucide-react';
-import { ACCENT_PRESETS, DEFAULT_BRANDING, type NavSection, type WorkspaceBranding } from './types';
-import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
-import { getOrCreateDeviceIdentity, type DeviceIdentity } from './lib/deviceIdentity';
+import {
+  ACCENT_PRESETS,
+  DEFAULT_BRANDING,
+  type DeviceConfigRecord,
+  type NavSection,
+  type WorkspaceBranding,
+} from './types';
+import { auth, db, logoutAccount, resendVerificationMail } from './lib/firebase';
+import {
+  computeDeviceLookupHash,
+  getOrCreateDeviceIdentity,
+  type DeviceIdentity,
+} from './lib/deviceIdentity';
+import { daysUntilIso, formatIsoPtBr } from './lib/validators';
 import { useWorkspace } from './hooks/useWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthGate } from './components/AuthGate';
@@ -38,10 +51,28 @@ const NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] 
   { key: 'player', label: 'Prévia do player', icon: MonitorPlay },
 ];
 
+type SyncState = 'idle' | 'syncing' | 'linked' | 'unlinked' | 'error';
+
 function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdentity }) {
-  const branding: WorkspaceBranding = { ownerId: 'device', ...DEFAULT_BRANDING };
-  const accent = ACCENT_PRESETS[branding.accentColor];
+  const [syncState, setSyncState] = useState<SyncState>('idle');
+  const [syncedConfig, setSyncedConfig] = useState<DeviceConfigRecord | null>(null);
+  const [pendingPlaylistUrl, setPendingPlaylistUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const branding: WorkspaceBranding = syncedConfig
+    ? {
+        ownerId: syncedConfig.ownerId,
+        appName: syncedConfig.appName,
+        tagline: syncedConfig.tagline,
+        logoUrl: syncedConfig.logoUrl,
+        backdropUrl: syncedConfig.backdropUrl,
+        accentColor: syncedConfig.accentColor,
+        supportContact: syncedConfig.supportContact,
+        disclaimerText: syncedConfig.disclaimerText,
+      }
+    : { ownerId: 'device', ...DEFAULT_BRANDING };
+
+  const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
 
   useEffect(() => {
     document.title = `${branding.appName} — Player`;
@@ -51,6 +82,35 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     root.style.setProperty('--accent-soft', accent.soft);
     root.style.setProperty('--accent-border', accent.border);
   }, [branding.appName, accent]);
+
+  const syncWithPanel = useCallback(async () => {
+    setSyncState('syncing');
+    try {
+      const hash = await computeDeviceLookupHash(
+        deviceIdentity.macAddress,
+        deviceIdentity.deviceKey,
+      );
+      const snap = await getDoc(doc(db, 'deviceConfigs', hash));
+      if (!snap.exists()) {
+        setSyncedConfig(null);
+        setSyncState('unlinked');
+        return;
+      }
+      const data = snap.data() as DeviceConfigRecord;
+      setSyncedConfig(data);
+      setSyncState('linked');
+      const remaining = daysUntilIso(data.expiresAt);
+      if (data.status === 'active' && remaining >= 0 && data.playlistUrl) {
+        setPendingPlaylistUrl(data.playlistUrl);
+      }
+    } catch {
+      setSyncState('error');
+    }
+  }, [deviceIdentity.macAddress, deviceIdentity.deviceKey]);
+
+  useEffect(() => {
+    void syncWithPanel();
+  }, [syncWithPanel]);
 
   const handleCopyIdentity = async () => {
     try {
@@ -64,40 +124,131 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     }
   };
 
+  const isSuspended = syncedConfig?.status === 'suspended';
+  const isExpired = syncedConfig ? daysUntilIso(syncedConfig.expiresAt) < 0 : false;
+  const isBlocked = Boolean(syncedConfig && (isSuspended || isExpired));
+
+  const statusLabel = (() => {
+    if (syncState === 'syncing') return 'Sincronizando...';
+    if (syncState === 'error') return 'Offline';
+    if (!syncedConfig) return 'Não vinculado';
+    if (isSuspended) return 'Suspenso';
+    if (isExpired) return `Expirado (${formatIsoPtBr(syncedConfig.expiresAt)})`;
+    return `Ativo até ${formatIsoPtBr(syncedConfig.expiresAt)}`;
+  })();
+
   return (
     <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
       <header className="sticky top-0 z-30 min-h-14 px-4 sm:px-6 py-2 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <BrandLogo appName={branding.appName} accentPrimary={accent.primary} size="sm" />
+          <BrandLogo
+            logoUrl={branding.logoUrl}
+            appName={branding.appName}
+            accentPrimary={accent.primary}
+            size="sm"
+          />
           <span className="font-display text-base font-bold tracking-tight text-white">
             {branding.appName}
           </span>
+          <span className="hidden sm:inline text-xs text-slate-500">·</span>
+          <span
+            className={`hidden sm:inline text-xs font-medium ${
+              isBlocked
+                ? 'text-rose-400'
+                : syncedConfig
+                  ? 'text-emerald-400'
+                  : 'text-slate-400'
+            }`}
+          >
+            {statusLabel}
+          </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleCopyIdentity()}
-          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-mono text-slate-200 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
-          title="Copiar MAC e Chave do dispositivo"
-        >
-          <span>
-            {deviceIdentity.macAddress} · {deviceIdentity.deviceKey}
-          </span>
-          {copied ? (
-            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          ) : (
-            <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          )}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleCopyIdentity()}
+            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-mono text-slate-200 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+            title="Copiar MAC e Chave do dispositivo"
+          >
+            <span>
+              {deviceIdentity.macAddress} · {deviceIdentity.deviceKey}
+            </span>
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void syncWithPanel()}
+            disabled={syncState === 'syncing'}
+            title="Sincronizar com o painel web"
+            aria-label="Sincronizar com o painel web"
+            className="p-2 text-slate-300 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors disabled:opacity-60 cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5">
-        <MediaPlayerView
-          branding={branding}
-          savedPlaylists={[]}
-          deviceIdentity={deviceIdentity}
-          guestMode
-        />
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col">
+        {isBlocked && syncedConfig ? (
+          <div className="flex-1 flex items-center justify-center py-12">
+            <div className="w-full max-w-md bg-[#121620] border border-[#232A3B] rounded-xl p-7 text-center space-y-4">
+              <div className="mx-auto w-11 h-11 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <h1 className="font-display text-xl font-semibold text-white">
+                {isSuspended ? 'Dispositivo suspenso' : 'Licença expirada'}
+              </h1>
+              <p className="text-sm text-slate-400">
+                {isSuspended
+                  ? 'Este aparelho foi suspenso pelo administrador no painel web.'
+                  : `O acesso deste dispositivo venceu em ${formatIsoPtBr(syncedConfig.expiresAt)}.`}
+              </p>
+              <div className="bg-[#0B0E14] border border-[#232A3B] rounded-lg p-3 font-mono text-xs text-slate-300 tabular-nums space-y-1">
+                <p>MAC: {deviceIdentity.macAddress}</p>
+                <p>Chave: {deviceIdentity.deviceKey}</p>
+              </div>
+              {syncedConfig.supportContact && (
+                <p className="text-xs text-slate-300">Suporte: {syncedConfig.supportContact}</p>
+              )}
+              <button
+                type="button"
+                onClick={() => void syncWithPanel()}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer"
+                style={{ backgroundColor: accent.primary }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Verificar novamente
+              </button>
+            </div>
+          </div>
+        ) : (
+          <MediaPlayerView
+            branding={branding}
+            savedPlaylists={
+              syncedConfig?.playlistUrl
+                ? [
+                    {
+                      id: 'panel-assigned',
+                      ownerId: syncedConfig.ownerId,
+                      name: 'Lista vinculada pelo painel',
+                      url: syncedConfig.playlistUrl,
+                      description: syncedConfig.serverDns || '',
+                    },
+                  ]
+                : []
+            }
+            deviceIdentity={deviceIdentity}
+            initialPlaylistUrl={pendingPlaylistUrl}
+            onConsumeInitialUrl={() => setPendingPlaylistUrl(null)}
+            guestMode={!syncedConfig}
+          />
+        )}
       </main>
     </div>
   );
@@ -131,7 +282,6 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
     );
   }
 
-  // Optional player preview directly from web login/verification screen
   if ((!workspace.user || !workspace.emailVerified) && previewPlayerMode) {
     return (
       <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
@@ -266,7 +416,6 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex">
-      {/* Desktop Sidebar */}
       <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-[#232A3B] bg-[#0D1119] sticky top-0 h-screen">
         <div className="h-16 px-5 border-b border-[#232A3B] flex items-center gap-2.5">
           <BrandLogo
@@ -322,9 +471,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
         </div>
       </aside>
 
-      {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Compact Mobile Top Bar */}
         <header className="lg:hidden sticky top-0 z-30 h-14 px-4 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 min-w-0">
             <BrandLogo
@@ -348,7 +495,6 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
           </button>
         </header>
 
-        {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="lg:hidden fixed inset-0 z-50 flex">
             <div

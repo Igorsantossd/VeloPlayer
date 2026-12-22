@@ -13,11 +13,7 @@ interface PlaylistsViewProps {
   onOpenInPlayer: (url: string) => void;
 }
 
-const EMPTY_DRAFT: PlaylistDraft = {
-  name: '',
-  url: '',
-  description: '',
-};
+const EMPTY_DRAFT: PlaylistDraft = { name: '', url: '', description: '' };
 
 export function PlaylistsView({
   branding,
@@ -46,11 +42,7 @@ export function PlaylistsView({
 
   const openEdit = (playlist: SavedPlaylist) => {
     setEditing(playlist);
-    setDraft({
-      name: playlist.name,
-      url: playlist.url,
-      description: playlist.description,
-    });
+    setDraft({ name: playlist.name, url: playlist.url, description: playlist.description });
     setFormError('');
     setModalOpen(true);
   };
@@ -108,14 +100,13 @@ export function PlaylistsView({
             Playlists M3U
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Salve referências para suas listas próprias ou autorizadas e abra com um clique no
-            reprodutor.
+            Salve referências para suas listas próprias ou autorizadas e abra na prévia do player.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           style={{ backgroundColor: accent.primary }}
         >
           <Plus className="w-4 h-4" />
@@ -158,7 +149,7 @@ export function PlaylistsView({
             {playlists.map((playlist) => (
               <div
                 key={playlist.id}
-                className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
+                className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-white/[0.02]"
               >
                 <div className="min-w-0 space-y-1">
                   <h2 className="font-display text-base font-semibold text-white">
@@ -174,7 +165,7 @@ export function PlaylistsView({
                   <button
                     type="button"
                     onClick={() => onOpenInPlayer(playlist.url)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                     style={{ backgroundColor: accent.primary }}
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
@@ -184,7 +175,7 @@ export function PlaylistsView({
                     type="button"
                     onClick={() => void handleCopy(playlist)}
                     aria-label="Copiar URL"
-                    className="p-2 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
+                    className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
                   >
                     {copiedId === playlist.id ? (
                       <Check className="w-4 h-4 text-emerald-400" />
@@ -196,7 +187,7 @@ export function PlaylistsView({
                     type="button"
                     onClick={() => openEdit(playlist)}
                     aria-label="Editar playlist"
-                    className="p-2 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
+                    className="p-2 text-slate-400 hover:text-white rounded-lg cursor-pointer"
                   >
                     <Pencil className="w-4 h-4" />
                   </button>
@@ -204,7 +195,7 @@ export function PlaylistsView({
                     type="button"
                     onClick={() => setPendingDelete(playlist)}
                     aria-label="Excluir playlist"
-                    className="p-2 text-slate-400 hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
+                    className="p-2 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -265,7 +256,7 @@ export function PlaylistsView({
                   value={draft.url}
                   onChange={(e) => setDraft({ ...draft, url: e.target.value })}
                   placeholder="https://seu-servidor.exemplo/lista.m3u"
-                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none"
                 />
               </div>
 
@@ -280,7 +271,7 @@ export function PlaylistsView({
                   value={draft.description}
                   onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                   placeholder="Opcional"
-                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
                 />
               </div>
 

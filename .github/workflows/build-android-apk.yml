@@ -79,7 +79,6 @@ jobs:
               fs.writeFileSync(file, xml, "utf8");
             }
           '
-          cat android/app/src/main/AndroidManifest.xml
 
       - name: Accept Android SDK licenses and ensure target platform
         run: |

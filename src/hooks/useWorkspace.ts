@@ -15,6 +15,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { computeDeviceLookupHash } from '../lib/deviceIdentity';
 import {
   DEFAULT_BRANDING,
   SCHEMA_LIMITS,
@@ -69,6 +70,40 @@ export interface PlaylistDraft {
   name: string;
   url: string;
   description: string;
+}
+
+function buildDeviceConfigPayload(
+  ownerId: string,
+  branding: Pick<
+    WorkspaceBranding,
+    | 'appName'
+    | 'tagline'
+    | 'logoUrl'
+    | 'backdropUrl'
+    | 'accentColor'
+    | 'supportContact'
+    | 'disclaimerText'
+  >,
+  serverDns: string,
+  playlistUrl: string,
+  status: DeviceStatus,
+  expiresAt: string,
+) {
+  return {
+    ownerId,
+    appName: branding.appName,
+    tagline: branding.tagline,
+    logoUrl: branding.logoUrl,
+    backdropUrl: branding.backdropUrl,
+    accentColor: branding.accentColor,
+    supportContact: branding.supportContact,
+    disclaimerText: branding.disclaimerText,
+    serverDns,
+    playlistUrl,
+    status,
+    expiresAt,
+    updatedAt: serverTimestamp(),
+  };
 }
 
 export function useWorkspace() {
@@ -228,15 +263,36 @@ export function useWorkspace() {
           disclaimerText: draft.disclaimerText.trim().slice(0, SCHEMA_LIMITS.DISCLAIMER_MAX),
           updatedAt: serverTimestamp(),
         };
+
+        const batch = writeBatch(db);
         if (existing.exists()) {
-          await updateDoc(ref, payload);
+          batch.update(ref, payload);
         } else {
-          await setDoc(ref, {
+          batch.set(ref, {
             ownerId: uid,
             ...payload,
             createdAt: serverTimestamp(),
           });
         }
+
+        // Push updated white-label branding to every registered device sync doc
+        for (const device of devices.slice(0, 200)) {
+          const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+          batch.set(
+            doc(db, 'deviceConfigs', hash),
+            buildDeviceConfigPayload(
+              uid,
+              payload,
+              device.serverDnsSnapshot,
+              device.playlistUrl,
+              device.status,
+              device.expiresAt,
+            ),
+          );
+        }
+
+        await batch.commit();
+
         setBranding((prev) => ({
           ownerId: uid,
           appName: payload.appName,
@@ -253,7 +309,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [uid],
+    [uid, devices],
   );
 
   const createServer = useCallback(
@@ -315,6 +371,18 @@ export function useWorkspace() {
                 serverDnsSnapshot: dnsUrl,
                 updatedAt: serverTimestamp(),
               });
+              const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+              batch.set(
+                doc(db, 'deviceConfigs', hash),
+                buildDeviceConfigPayload(
+                  uid,
+                  effectiveBranding,
+                  dnsUrl,
+                  device.playlistUrl,
+                  device.status,
+                  device.expiresAt,
+                ),
+              );
               updatedCount += 1;
             }
           }
@@ -325,7 +393,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid, devices],
+    [uid, devices, effectiveBranding],
   );
 
   const deleteServer = useCallback(
@@ -341,6 +409,18 @@ export function useWorkspace() {
             serverDnsSnapshot: '',
             updatedAt: serverTimestamp(),
           });
+          const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+          batch.set(
+            doc(db, 'deviceConfigs', hash),
+            buildDeviceConfigPayload(
+              uid,
+              effectiveBranding,
+              '',
+              device.playlistUrl,
+              device.status,
+              device.expiresAt,
+            ),
+          );
         }
         batch.delete(doc(db, 'workspaces', uid, 'servers', serverId));
         await batch.commit();
@@ -348,7 +428,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [uid, devices],
+    [uid, devices, effectiveBranding],
   );
 
   const createDevice = useCallback(
@@ -379,7 +459,9 @@ export function useWorkspace() {
       const id = generateDocId('dev');
       const path = `workspaces/${uid}/devices/${id}`;
       try {
-        await setDoc(doc(db, 'workspaces', uid, 'devices', id), {
+        const hash = await computeDeviceLookupHash(macAddress, deviceKey);
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'workspaces', uid, 'devices', id), {
           ownerId: uid,
           macAddress,
           clientName,
@@ -393,11 +475,23 @@ export function useWorkspace() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        batch.set(
+          doc(db, 'deviceConfigs', hash),
+          buildDeviceConfigPayload(
+            uid,
+            effectiveBranding,
+            serverDnsSnapshot,
+            playlistUrl,
+            draft.status,
+            draft.expiresAt,
+          ),
+        );
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [uid, servers],
+    [uid, servers, effectiveBranding],
   );
 
   const updateDevice = useCallback(
@@ -424,10 +518,13 @@ export function useWorkspace() {
       const server = servers.find((s) => s.id === draft.serverId);
       const serverId = server ? server.id : '';
       const serverDnsSnapshot = server ? server.dnsUrl : '';
+      const previous = devices.find((d) => d.id === deviceId);
 
       const path = `workspaces/${uid}/devices/${deviceId}`;
       try {
-        await updateDoc(doc(db, 'workspaces', uid, 'devices', deviceId), {
+        const nextHash = await computeDeviceLookupHash(macAddress, deviceKey);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'workspaces', uid, 'devices', deviceId), {
           macAddress,
           clientName,
           deviceKey,
@@ -439,11 +536,29 @@ export function useWorkspace() {
           notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
           updatedAt: serverTimestamp(),
         });
+        if (previous) {
+          const prevHash = await computeDeviceLookupHash(previous.macAddress, previous.deviceKey);
+          if (prevHash !== nextHash) {
+            batch.delete(doc(db, 'deviceConfigs', prevHash));
+          }
+        }
+        batch.set(
+          doc(db, 'deviceConfigs', nextHash),
+          buildDeviceConfigPayload(
+            uid,
+            effectiveBranding,
+            serverDnsSnapshot,
+            playlistUrl,
+            draft.status,
+            draft.expiresAt,
+          ),
+        );
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid, servers],
+    [uid, servers, devices, effectiveBranding],
   );
 
   const renewDevice = useCallback(
@@ -454,16 +569,30 @@ export function useWorkspace() {
       const nextExpiry = addDaysToIso(base, daysToAdd);
       const path = `workspaces/${uid}/devices/${device.id}`;
       try {
-        await updateDoc(doc(db, 'workspaces', uid, 'devices', device.id), {
+        const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'workspaces', uid, 'devices', device.id), {
           expiresAt: nextExpiry,
           status: 'active',
           updatedAt: serverTimestamp(),
         });
+        batch.set(
+          doc(db, 'deviceConfigs', hash),
+          buildDeviceConfigPayload(
+            uid,
+            effectiveBranding,
+            device.serverDnsSnapshot,
+            device.playlistUrl,
+            'active',
+            nextExpiry,
+          ),
+        );
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid],
+    [uid, effectiveBranding],
   );
 
   const toggleDeviceStatus = useCallback(
@@ -472,15 +601,29 @@ export function useWorkspace() {
       const nextStatus: DeviceStatus = device.status === 'active' ? 'suspended' : 'active';
       const path = `workspaces/${uid}/devices/${device.id}`;
       try {
-        await updateDoc(doc(db, 'workspaces', uid, 'devices', device.id), {
+        const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'workspaces', uid, 'devices', device.id), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
+        batch.set(
+          doc(db, 'deviceConfigs', hash),
+          buildDeviceConfigPayload(
+            uid,
+            effectiveBranding,
+            device.serverDnsSnapshot,
+            device.playlistUrl,
+            nextStatus,
+            device.expiresAt,
+          ),
+        );
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid],
+    [uid, effectiveBranding],
   );
 
   const deleteDevice = useCallback(
@@ -488,12 +631,19 @@ export function useWorkspace() {
       if (!uid) throw new Error('Faça login para remover dispositivos.');
       const path = `workspaces/${uid}/devices/${deviceId}`;
       try {
-        await deleteDoc(doc(db, 'workspaces', uid, 'devices', deviceId));
+        const target = devices.find((d) => d.id === deviceId);
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'workspaces', uid, 'devices', deviceId));
+        if (target) {
+          const hash = await computeDeviceLookupHash(target.macAddress, target.deviceKey);
+          batch.delete(doc(db, 'deviceConfigs', hash));
+        }
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [uid],
+    [uid, devices],
   );
 
   const createPlaylist = useCallback(

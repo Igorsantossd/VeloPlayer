@@ -1,213 +1,162 @@
 {
   "entities": {
-    "WorkspaceBranding": {
-      "title": "WorkspaceBranding",
-      "description": "Configuracao white-label do reprodutor de midia e painel do operador.",
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Configuração de marca white-label pertencente ao administrador autenticado.",
       "type": "object",
       "properties": {
-        "ownerId": {
+        "ownerId": { "type": "string", "description": "UID do administrador proprietário." },
+        "appName": { "type": "string", "description": "Nome do aplicativo exibido no painel e no APK." },
+        "tagline": { "type": "string", "description": "Subtítulo exibido na tela inicial do player." },
+        "logoUrl": { "type": "string", "description": "URL http(s) opcional da logomarca." },
+        "backdropUrl": { "type": "string", "description": "URL http(s) opcional ou imagem preset de fundo." },
+        "accentColor": {
           "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
+          "enum": ["amber", "emerald", "sky", "rose", "teal", "slate"],
+          "description": "Cor de destaque do tema white-label."
         },
-        "appName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 60
-        },
-        "tagline": {
-          "type": "string",
-          "maxLength": 140
-        },
-        "logoUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "backdropUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
+        "supportContact": { "type": "string", "description": "Contato de suporte exibido ao cliente." },
+        "disclaimerText": { "type": "string", "description": "Aviso legal exibido no player." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "appName",
+        "tagline",
+        "logoUrl",
+        "backdropUrl",
+        "accentColor",
+        "supportContact",
+        "disclaimerText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Server": {
+      "title": "Server",
+      "description": "Perfil de servidor DNS gerenciado pelo administrador.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "dnsUrl": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "maintenance"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "dnsUrl", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Dispositivo cliente cadastrado por MAC e Chave.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "clientName": { "type": "string" },
+        "deviceKey": { "type": "string" },
+        "serverId": { "type": "string" },
+        "serverDnsSnapshot": { "type": "string" },
+        "playlistUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "expiresAt": { "type": "string", "description": "Data ISO YYYY-MM-DD." },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "macAddress",
+        "clientName",
+        "deviceKey",
+        "serverId",
+        "serverDnsSnapshot",
+        "playlistUrl",
+        "status",
+        "expiresAt",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "URL de playlist autorizada salva na biblioteca do administrador.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "url": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "url", "description", "createdAt", "updatedAt"]
+    },
+    "DeviceConfig": {
+      "title": "DeviceConfig",
+      "description": "Projeção pública sem PII indexada por SHA-256(MAC:Chave) para sincronizar o APK com o painel.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "appName": { "type": "string" },
+        "tagline": { "type": "string" },
+        "logoUrl": { "type": "string" },
+        "backdropUrl": { "type": "string" },
         "accentColor": {
           "type": "string",
           "enum": ["amber", "emerald", "sky", "rose", "teal", "slate"]
         },
-        "supportContact": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "disclaimerText": {
-          "type": "string",
-          "maxLength": 240
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "supportContact": { "type": "string" },
+        "disclaimerText": { "type": "string" },
+        "serverDns": { "type": "string" },
+        "playlistUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "expiresAt": { "type": "string", "description": "Data ISO YYYY-MM-DD." },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["ownerId", "appName", "tagline", "logoUrl", "backdropUrl", "accentColor", "supportContact", "disclaimerText", "createdAt", "updatedAt"]
-    },
-    "ServerProfile": {
-      "title": "ServerProfile",
-      "description": "Perfil de servidor/DNS proprio ou autorizado do operador.",
-      "type": "object",
-      "properties": {
-        "ownerId": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "dnsUrl": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 300,
-          "pattern": "^https?://.+"
-        },
-        "notes": {
-          "type": "string",
-          "maxLength": 240
-        },
-        "status": {
-          "type": "string",
-          "enum": ["active", "maintenance"]
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["ownerId", "name", "dnsUrl", "notes", "status", "createdAt", "updatedAt"]
-    },
-    "ClientDevice": {
-      "title": "ClientDevice",
-      "description": "Cadastro e licenca de dispositivo cliente identificado por MAC.",
-      "type": "object",
-      "properties": {
-        "ownerId": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "macAddress": {
-          "type": "string",
-          "minLength": 17,
-          "maxLength": 17,
-          "pattern": "^([0-9A-F]{2}:){5}[0-9A-F]{2}$"
-        },
-        "clientName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "deviceKey": {
-          "type": "string",
-          "minLength": 4,
-          "maxLength": 20,
-          "pattern": "^[A-Z0-9\\-]+$"
-        },
-        "serverId": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^$|^[a-zA-Z0-9_\\-]+$"
-        },
-        "serverDnsSnapshot": {
-          "type": "string",
-          "maxLength": 300
-        },
-        "playlistUrl": {
-          "type": "string",
-          "maxLength": 500
-        },
-        "status": {
-          "type": "string",
-          "enum": ["active", "suspended"]
-        },
-        "expiresAt": {
-          "type": "string",
-          "minLength": 10,
-          "maxLength": 10,
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-        },
-        "notes": {
-          "type": "string",
-          "maxLength": 240
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["ownerId", "macAddress", "clientName", "deviceKey", "serverId", "serverDnsSnapshot", "playlistUrl", "status", "expiresAt", "notes", "createdAt", "updatedAt"]
-    },
-    "SavedPlaylist": {
-      "title": "SavedPlaylist",
-      "description": "Referencia de lista M3U propria ou autorizada cadastrada pelo operador.",
-      "type": "object",
-      "properties": {
-        "ownerId": {
-          "type": "string",
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "url": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 500,
-          "pattern": "^https?://.+"
-        },
-        "description": {
-          "type": "string",
-          "maxLength": 240
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["ownerId", "name", "url", "description", "createdAt", "updatedAt"]
+      "required": [
+        "ownerId",
+        "appName",
+        "tagline",
+        "logoUrl",
+        "backdropUrl",
+        "accentColor",
+        "supportContact",
+        "disclaimerText",
+        "serverDns",
+        "playlistUrl",
+        "status",
+        "expiresAt",
+        "updatedAt"
+      ]
     }
+  },
+  "auth": {
+    "providers": ["password"]
   },
   "firestore": {
     "/workspaces/{ownerId}": {
-      "schema": { "$ref": "#/entities/WorkspaceBranding" },
-      "description": "Configuracoes de marca e identidade visual do operador."
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Configuração de marca white-label por administrador."
     },
     "/workspaces/{ownerId}/servers/{serverId}": {
-      "schema": { "$ref": "#/entities/ServerProfile" },
-      "description": "Perfis de servidor/DNS gerenciados pelo operador."
+      "schema": { "$ref": "#/entities/Server" },
+      "description": "Servidores DNS cadastrados pelo administrador."
     },
     "/workspaces/{ownerId}/devices/{deviceId}": {
-      "schema": { "$ref": "#/entities/ClientDevice" },
-      "description": "Dispositivos e ativacoes vinculadas ao workspace do operador."
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Dispositivos MAC + Chave cadastrados pelo administrador."
     },
     "/workspaces/{ownerId}/playlists/{playlistId}": {
-      "schema": { "$ref": "#/entities/SavedPlaylist" },
-      "description": "Playlists M3U/HLS autorizadas salvas pelo operador."
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Playlists autorizadas cadastradas pelo administrador."
+    },
+    "/deviceConfigs/{lookupHash}": {
+      "schema": { "$ref": "#/entities/DeviceConfig" },
+      "description": "Configuração sincronizada sem PII acessível apenas por get exato via SHA-256(MAC:Chave), com listagem bloqueada."
     }
   }
 }

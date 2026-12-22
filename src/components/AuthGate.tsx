@@ -7,7 +7,7 @@ import {
   sendAdminPasswordReset,
 } from '../lib/firebase';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
-import { ACCENT_PRESETS, DEFAULT_BACKDROP_PATH } from '../types';
+import { ACCENT_PRESETS } from '../types';
 import { BrandLogo } from './BrandLogo';
 
 interface AuthGateProps {
@@ -36,7 +36,7 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
       setCopiedField(field);
       setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2000);
     } catch {
-      // Clipboard API may be unavailable on insecure contexts
+      // Ignore
     }
   };
 
@@ -75,15 +75,13 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
 
   return (
     <div className="relative min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <img
-          src={DEFAULT_BACKDROP_PATH}
-          alt="Ambiente de exibição em sala escura minimalista"
-          referrerPolicy="no-referrer"
-          className="w-full h-full object-cover opacity-40"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/78 to-[#0B0E14]/55" />
-      </div>
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          background:
+            'radial-gradient(circle at 20% 20%, rgba(217,119,6,0.12), transparent 45%), radial-gradient(circle at 80% 70%, rgba(56,189,248,0.08), transparent 45%)',
+        }}
+      />
 
       <header className="relative z-10 flex items-center justify-between gap-6 px-5 md:px-10 py-4 border-b border-white/10">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
@@ -97,32 +95,31 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
           className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <MonitorPlay className="w-3.5 h-3.5" />
-          Abrir Player
+          Prévia do Player
         </button>
       </header>
 
       <main className="relative z-10 flex-1 flex items-center px-5 md:px-10 py-10">
         <div className="w-full max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-          {/* Left: Automatic Device MAC + Player Launch */}
           <div className="lg:col-span-6 space-y-6">
             <div>
               <p className="text-sm font-medium text-amber-400 mb-3">
-                Identificação automática do dispositivo
+                Painel Web · Sincronizado com o APK
               </p>
               <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-white leading-[1.08] [text-wrap:balance]">
-                Pronto para reproduzir suas listas M3U e HLS.
+                Gerencie marca, dispositivos e DNS em tempo real.
               </h1>
               <p className="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-                Seu identificador no formato MAC e a chave do aparelho são gerados automaticamente
-                e permanecem fixos nesta instalação.
+                Cadastre o MAC e a Chave exibidos no APK para vincular automaticamente a identidade
+                visual, servidor DNS, playlist autorizada, status e data de validade.
               </p>
             </div>
 
-            <div className="bg-[#121620]/90 backdrop-blur-md border border-[#232A3B] rounded-xl p-5 space-y-4">
+            <div className="bg-[#121620] border border-[#232A3B] rounded-xl p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="bg-[#0B0E14] border border-[#232A3B] rounded-lg p-3.5">
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="text-xs text-slate-400">MAC do dispositivo</span>
+                    <span className="text-xs text-slate-400">MAC deste navegador</span>
                     <button
                       type="button"
                       onClick={() => void copyText(deviceIdentity.macAddress, 'mac')}
@@ -163,44 +160,28 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={onOpenDevicePlayer}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <MonitorPlay className="w-4 h-4" />
-                  Abrir Player agora
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void copyText(
-                      `MAC: ${deviceIdentity.macAddress}\nChave: ${deviceIdentity.deviceKey}`,
-                      'both',
-                    )
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {copiedField === 'both' ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  {copiedField === 'both' ? 'Copiado!' : 'Copiar MAC e chave'}
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Por privacidade, Android 10+ e navegadores bloqueiam a leitura do MAC físico da
-                placa Wi-Fi; este código persistente identifica o aparelho de forma única e fixa.
-              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  void copyText(
+                    `MAC: ${deviceIdentity.macAddress}\nChave: ${deviceIdentity.deviceKey}`,
+                    'both',
+                  )
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors cursor-pointer"
+              >
+                {copiedField === 'both' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedField === 'both' ? 'Copiado!' : 'Copiar MAC e chave'}
+              </button>
             </div>
           </div>
 
-          {/* Right: Admin Custom Email/Password Auth */}
           <div className="lg:col-span-6">
-            <div className="bg-[#121620]/95 backdrop-blur-md border border-[#232A3B] rounded-xl p-6 md:p-7 space-y-5 max-w-md lg:ml-auto">
+            <div className="bg-[#121620] border border-[#232A3B] rounded-xl p-6 md:p-7 space-y-5 max-w-md lg:ml-auto">
               <div>
                 <h2 className="font-display text-lg font-semibold text-white">
                   Painel Administrativo
@@ -239,10 +220,7 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
               <form onSubmit={handleSubmit} className="space-y-3.5">
                 {mode === 'register' && (
                   <div>
-                    <label
-                      htmlFor="admin-name"
-                      className="block text-xs font-medium text-slate-300 mb-1"
-                    >
+                    <label htmlFor="admin-name" className="block text-xs font-medium text-slate-300 mb-1">
                       Nome do administrador
                     </label>
                     <input
@@ -258,10 +236,7 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
                 )}
 
                 <div>
-                  <label
-                    htmlFor="admin-email"
-                    className="block text-xs font-medium text-slate-300 mb-1"
-                  >
+                  <label htmlFor="admin-email" className="block text-xs font-medium text-slate-300 mb-1">
                     Usuário (e-mail)
                   </label>
                   <input
@@ -337,11 +312,7 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
                   disabled={submitting}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
                 >
-                  {mode === 'register' ? (
-                    <UserPlus className="w-4 h-4" />
-                  ) : (
-                    <LogIn className="w-4 h-4" />
-                  )}
+                  {mode === 'register' ? <UserPlus className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
                   {submitting
                     ? 'Aguarde...'
                     : mode === 'register'

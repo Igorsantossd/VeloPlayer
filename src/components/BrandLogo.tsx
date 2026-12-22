@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Play } from 'lucide-react';
 import { isValidHttpUrl } from '../lib/validators';
 
@@ -20,9 +20,7 @@ export function BrandLogo({ logoUrl, appName, accentPrimary, size = 'md' }: Bran
     size === 'sm' ? 'w-7 h-7 rounded-md' : size === 'lg' ? 'w-11 h-11 rounded-xl' : 'w-8 h-8 rounded-lg';
   const iconSize = size === 'sm' ? 'w-3.5 h-3.5' : size === 'lg' ? 'w-5 h-5' : 'w-4 h-4';
 
-  const canRenderImg = Boolean(logoUrl && isValidHttpUrl(logoUrl) && !failed);
-
-  if (canRenderImg) {
+  if (logoUrl && isValidHttpUrl(logoUrl) && !failed) {
     return (
       <img
         src={logoUrl}

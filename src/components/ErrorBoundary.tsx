@@ -11,22 +11,19 @@ interface State {
 }
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = {
-    hasError: false,
-    message: '',
-  };
+  state: State = { hasError: false, message: '' };
 
   static getDerivedStateFromError(error: Error): State {
     let readable = error.message || 'Erro inesperado na aplicação.';
     try {
-      const parsed = JSON.parse(error.message) as { error?: string; operationType?: string };
+      const parsed = JSON.parse(error.message) as { error?: string };
       if (parsed?.error) {
         readable = parsed.error.includes('Quota exceeded')
           ? 'Cota diária do Firestore atingida. Tente novamente após a renovação diária.'
           : parsed.error;
       }
     } catch {
-      // Plain error message
+      // plain error
     }
     return { hasError: true, message: readable };
   }
@@ -34,11 +31,6 @@ export class ErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Erro capturado pelo ErrorBoundary:', error, info);
   }
-
-  private handleReload = () => {
-    this.setState({ hasError: false, message: '' });
-    window.location.reload();
-  };
 
   render() {
     if (this.state.hasError) {
@@ -54,8 +46,8 @@ export class ErrorBoundary extends Component<Props, State> {
             <p className="text-sm text-slate-400 mb-6 break-words">{this.state.message}</p>
             <button
               type="button"
-              onClick={this.handleReload}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium bg-amber-600 hover:bg-amber-500 text-white rounded-lg transition-colors cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
               Recarregar painel
@@ -64,7 +56,6 @@ export class ErrorBoundary extends Component<Props, State> {
         </div>
       );
     }
-
     return this.props.children;
   }
 }

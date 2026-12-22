@@ -15,16 +15,15 @@ interface ServersViewProps {
   servers: ServerProfile[];
   devices: ClientDevice[];
   onCreate: (draft: ServerDraft) => Promise<void>;
-  onUpdate: (serverId: string, draft: ServerDraft, syncLinkedDevices: boolean) => Promise<number | undefined>;
+  onUpdate: (
+    serverId: string,
+    draft: ServerDraft,
+    syncLinkedDevices: boolean,
+  ) => Promise<number | undefined>;
   onDelete: (serverId: string) => Promise<void>;
 }
 
-const EMPTY_DRAFT: ServerDraft = {
-  name: '',
-  dnsUrl: '',
-  notes: '',
-  status: 'active',
-};
+const EMPTY_DRAFT: ServerDraft = { name: '', dnsUrl: '', notes: '', status: 'active' };
 
 export function ServersView({
   branding,
@@ -77,7 +76,7 @@ export function ServersView({
         const synced = await onUpdate(editing.id, draft, syncDevices);
         setFeedback(
           synced && synced > 0
-            ? `Servidor atualizado e DNS sincronizado em ${synced} dispositivo(s).`
+            ? `Servidor atualizado e DNS sincronizado em ${synced} dispositivo(s) e seus APKs.`
             : 'Servidor atualizado.',
         );
       } else {
@@ -115,14 +114,14 @@ export function ServersView({
             Servidores / DNS
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Gerencie seus endpoints autorizados e atualize a URL em massa para dispositivos
+            Gerencie seus endpoints autorizados e atualize a URL em massa para dispositivos e APKs
             vinculados.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           style={{ backgroundColor: accent.primary }}
         >
           <Plus className="w-4 h-4" />
@@ -165,16 +164,14 @@ export function ServersView({
               return (
                 <div
                   key={server.id}
-                  className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
+                  className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-white/[0.02]"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="font-display text-base font-semibold text-white">
                         {server.name}
                       </h2>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
                       <span
                         className={`text-xs font-medium ${
                           server.status === 'active' ? 'text-emerald-400' : 'text-amber-400'
@@ -182,9 +179,7 @@ export function ServersView({
                       >
                         {server.status === 'active' ? 'Ativo' : 'Manutenção'}
                       </span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
                       <span className="text-xs text-slate-400 tabular-nums">
                         {linkedCount} {linkedCount === 1 ? 'dispositivo' : 'dispositivos'}
                       </span>
@@ -197,7 +192,7 @@ export function ServersView({
                     <button
                       type="button"
                       onClick={() => openEdit(server)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       Editar / Trocar DNS
@@ -206,7 +201,7 @@ export function ServersView({
                       type="button"
                       onClick={() => setPendingDelete(server)}
                       aria-label="Excluir servidor"
-                      className="p-2 text-slate-400 hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
+                      className="p-2 text-slate-400 hover:text-rose-400 rounded-lg cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -268,24 +263,19 @@ export function ServersView({
                   value={draft.dnsUrl}
                   onChange={(e) => setDraft({ ...draft, dnsUrl: e.target.value })}
                   placeholder="https://dns.seu-servidor.exemplo"
-                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label
-                    htmlFor="srv-status"
-                    className="block text-xs font-medium text-slate-300 mb-1"
-                  >
+                  <label htmlFor="srv-status" className="block text-xs font-medium text-slate-300 mb-1">
                     Status
                   </label>
                   <select
                     id="srv-status"
                     value={draft.status}
-                    onChange={(e) =>
-                      setDraft({ ...draft, status: e.target.value as ServerStatus })
-                    }
+                    onChange={(e) => setDraft({ ...draft, status: e.target.value as ServerStatus })}
                     className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
                   >
                     <option value="active">Ativo</option>
@@ -304,7 +294,7 @@ export function ServersView({
                     value={draft.notes}
                     onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
                     placeholder="Opcional"
-                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
                   />
                 </div>
               </div>
@@ -320,7 +310,7 @@ export function ServersView({
                   <span>
                     Aplicar nova URL de DNS em massa para todos os{' '}
                     <strong className="text-white tabular-nums">{countLinked(editing.id)}</strong>{' '}
-                    dispositivos vinculados a este servidor.
+                    dispositivos vinculados (e seus APKs).
                   </span>
                 </label>
               )}

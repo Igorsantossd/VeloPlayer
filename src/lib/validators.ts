@@ -38,7 +38,6 @@ export function generateMacAddress(): string {
   } else {
     for (let i = 0; i < 6; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
-  // Set locally administered unicast bit
   bytes[0] = (bytes[0] & 0xfc) | 0x02;
   return Array.from(bytes)
     .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
@@ -117,7 +116,7 @@ export function sanitizeQuotaMessage(error: unknown): string {
     return 'Cota diária do Firestore atingida. Aguarde a renovação à meia-noite (horário do Pacífico).';
   }
   if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
-    return 'Permissão negada pelo Firestore. Verifique se sua conta Google possui e-mail verificado.';
+    return 'Permissão negada pelo Firestore. Verifique se sua conta possui e-mail verificado.';
   }
   return 'Não foi possível concluir a operação. Tente novamente.';
 }

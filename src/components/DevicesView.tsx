@@ -131,10 +131,10 @@ export function DevicesView({
     try {
       if (editing) {
         await onUpdate(editing.id, draft);
-        setFeedback('Dispositivo atualizado.');
+        setFeedback('Dispositivo atualizado e sincronizado com o APK.');
       } else {
         await onCreate(draft);
-        setFeedback('Dispositivo cadastrado com sucesso.');
+        setFeedback('Dispositivo cadastrado e sincronizado com o APK.');
       }
       setModalOpen(false);
     } catch (err) {
@@ -189,13 +189,13 @@ export function DevicesView({
             Dispositivos
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Cadastre e gerencie ativações por endereço MAC, chave, servidor e validade.
+            Cadastre o MAC e Chave do APK para vincular marca, DNS, playlist e validade.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           style={{ backgroundColor: accent.primary }}
         >
           <Plus className="w-4 h-4" />
@@ -217,7 +217,6 @@ export function DevicesView({
         </div>
       )}
 
-      {/* Search + Filter Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="relative w-full lg:max-w-sm">
           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -244,10 +243,8 @@ export function DevicesView({
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                filter === key
-                  ? 'bg-[#1F2637] text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
+                filter === key ? 'bg-[#1F2637] text-white' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               {label}
@@ -256,7 +253,6 @@ export function DevicesView({
         </div>
       </div>
 
-      {/* Table */}
       <div className="bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden">
         {filteredDevices.length === 0 ? (
           <div className="p-10 text-center space-y-3">
@@ -295,7 +291,7 @@ export function DevicesView({
                   const state = getDeviceState(device);
                   const serverName = serverMap.get(device.serverId)?.name;
                   return (
-                    <tr key={device.id} className="hover:bg-white/[0.02] transition-colors">
+                    <tr key={device.id} className="hover:bg-white/[0.02]">
                       <td className="py-3 px-4">
                         <p className="font-medium text-slate-100">{device.clientName}</p>
                         {device.notes && (
@@ -330,16 +326,15 @@ export function DevicesView({
                             type="button"
                             onClick={() => void onRenew(device, 30)}
                             title="Renovar +30 dias"
-                            className="px-2 py-1 text-xs font-mono text-slate-300 hover:text-white border border-[#232A3B] hover:border-slate-500 rounded transition-colors cursor-pointer"
+                            className="px-2 py-1 text-xs font-mono text-slate-300 hover:text-white border border-[#232A3B] hover:border-slate-500 rounded cursor-pointer"
                           >
                             +30d
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleCopy(device)}
-                            title="Copiar dados de ativação"
                             aria-label="Copiar dados"
-                            className="p-1.5 text-slate-400 hover:text-white rounded transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-400 hover:text-white rounded cursor-pointer"
                           >
                             {copiedId === device.id ? (
                               <Check className="w-4 h-4 text-emerald-400" />
@@ -350,9 +345,8 @@ export function DevicesView({
                           <button
                             type="button"
                             onClick={() => void onToggleStatus(device)}
-                            title={device.status === 'active' ? 'Suspender' : 'Reativar'}
                             aria-label={device.status === 'active' ? 'Suspender' : 'Reativar'}
-                            className="p-1.5 text-slate-400 hover:text-white rounded transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-400 hover:text-white rounded cursor-pointer"
                           >
                             {device.status === 'active' ? (
                               <PauseCircle className="w-4 h-4" />
@@ -363,18 +357,16 @@ export function DevicesView({
                           <button
                             type="button"
                             onClick={() => openEdit(device)}
-                            title="Editar dispositivo"
                             aria-label="Editar"
-                            className="p-1.5 text-slate-400 hover:text-white rounded transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-400 hover:text-white rounded cursor-pointer"
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
                             onClick={() => setPendingDelete(device)}
-                            title="Excluir dispositivo"
                             aria-label="Excluir"
-                            className="p-1.5 text-slate-400 hover:text-rose-400 rounded transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-400 hover:text-rose-400 rounded cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -389,7 +381,6 @@ export function DevicesView({
         )}
       </div>
 
-      {/* Create / Edit Modal */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
@@ -431,7 +422,7 @@ export function DevicesView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="dev-mac" className="block text-xs font-medium text-slate-300 mb-1">
-                    Endereço MAC
+                    Endereço MAC (copie do APK)
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -458,7 +449,7 @@ export function DevicesView({
 
                 <div>
                   <label htmlFor="dev-key" className="block text-xs font-medium text-slate-300 mb-1">
-                    Chave do dispositivo
+                    Chave do dispositivo (copie do APK)
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -486,10 +477,7 @@ export function DevicesView({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label
-                    htmlFor="dev-server"
-                    className="block text-xs font-medium text-slate-300 mb-1"
-                  >
+                  <label htmlFor="dev-server" className="block text-xs font-medium text-slate-300 mb-1">
                     Servidor / DNS vinculado
                   </label>
                   <select
@@ -508,10 +496,7 @@ export function DevicesView({
                 </div>
 
                 <div>
-                  <label
-                    htmlFor="dev-expiry"
-                    className="block text-xs font-medium text-slate-300 mb-1"
-                  >
+                  <label htmlFor="dev-expiry" className="block text-xs font-medium text-slate-300 mb-1">
                     Data de vencimento
                   </label>
                   <input
@@ -540,11 +525,8 @@ export function DevicesView({
               </div>
 
               <div>
-                <label
-                  htmlFor="dev-playlist"
-                  className="block text-xs font-medium text-slate-300 mb-1"
-                >
-                  URL da lista M3U autorizada (opcional)
+                <label htmlFor="dev-playlist" className="block text-xs font-medium text-slate-300 mb-1">
+                  URL da lista M3U autorizada enviada ao APK (opcional)
                 </label>
                 <input
                   id="dev-playlist"
@@ -559,10 +541,7 @@ export function DevicesView({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label
-                    htmlFor="dev-status"
-                    className="block text-xs font-medium text-slate-300 mb-1"
-                  >
+                  <label htmlFor="dev-status" className="block text-xs font-medium text-slate-300 mb-1">
                     Status da licença
                   </label>
                   <select
@@ -622,7 +601,6 @@ export function DevicesView({
         </div>
       )}
 
-      {/* Delete Confirmation */}
       {pendingDelete && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
@@ -633,8 +611,8 @@ export function DevicesView({
             <h2 className="font-display text-base font-semibold text-white">Remover dispositivo?</h2>
             <p className="text-sm text-slate-400">
               O cadastro de <span className="text-white font-medium">{pendingDelete.clientName}</span>{' '}
-              (<span className="font-mono">{pendingDelete.macAddress}</span>) será removido
-              permanentemente.
+              (<span className="font-mono">{pendingDelete.macAddress}</span>) será removido e o
+              vínculo com o APK será desfeito.
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button

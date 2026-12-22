@@ -2,26 +2,19 @@ import { useEffect, useState } from 'react';
 import { Check, RotateCcw } from 'lucide-react';
 import {
   ACCENT_PRESETS,
-  ADMIN_BANNER_PATH,
-  DEFAULT_BACKDROP_PATH,
   DEFAULT_BRANDING,
   SCHEMA_LIMITS,
   type AccentKey,
   type WorkspaceBranding,
 } from '../types';
 import type { BrandingDraft } from '../hooks/useWorkspace';
-import { sanitizeQuotaMessage } from '../lib/validators';
+import { isValidHttpUrl, sanitizeQuotaMessage } from '../lib/validators';
 import { BrandLogo } from './BrandLogo';
 
 interface BrandingViewProps {
   branding: WorkspaceBranding;
   onSave: (draft: BrandingDraft) => Promise<void>;
 }
-
-const BACKDROP_PRESETS = [
-  { label: 'Sala Escura', url: DEFAULT_BACKDROP_PATH },
-  { label: 'Painel de Estúdio', url: ADMIN_BANNER_PATH },
-];
 
 export function BrandingView({ branding, onSave }: BrandingViewProps) {
   const [draft, setDraft] = useState<BrandingDraft>({
@@ -76,13 +69,9 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
     }
   };
 
-  const handleReset = () => {
-    setDraft({ ...DEFAULT_BRANDING });
-    setError('');
-  };
-
-  const previewBackdrop =
-    !previewFailed && draft.backdropUrl ? draft.backdropUrl : DEFAULT_BACKDROP_PATH;
+  const canShowBackdropImg = Boolean(
+    draft.backdropUrl && isValidHttpUrl(draft.backdropUrl) && !previewFailed,
+  );
 
   return (
     <div className="space-y-6">
@@ -91,7 +80,8 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
           Marca (White-Label)
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          Personalize o nome, logotipo, plano de fundo, cores e contato exibidos no reprodutor.
+          Personalize o nome, logotipo, fundo, cores e contato enviados automaticamente aos APKs
+          vinculados.
         </p>
       </div>
 
@@ -117,10 +107,7 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
             </div>
 
             <div>
-              <label
-                htmlFor="brand-support"
-                className="block text-xs font-medium text-slate-300 mb-1"
-              >
+              <label htmlFor="brand-support" className="block text-xs font-medium text-slate-300 mb-1">
                 Contato de suporte
               </label>
               <input
@@ -164,33 +151,13 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
             />
           </div>
 
-          <div className="space-y-2">
-            <label htmlFor="brand-bg" className="block text-xs font-medium text-slate-300">
-              Imagem de fundo do player
+          <div>
+            <label htmlFor="brand-bg" className="block text-xs font-medium text-slate-300 mb-1">
+              URL da imagem de fundo (opcional, https://)
             </label>
-            <div className="flex flex-wrap gap-2">
-              {BACKDROP_PRESETS.map((preset) => {
-                const selected = draft.backdropUrl === preset.url;
-                return (
-                  <button
-                    key={preset.url}
-                    type="button"
-                    onClick={() => setDraft({ ...draft, backdropUrl: preset.url })}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      selected
-                        ? 'text-white border-transparent'
-                        : 'text-slate-300 bg-[#0B0E14] border-[#232A3B] hover:border-slate-500'
-                    }`}
-                    style={selected ? { backgroundColor: accent.primary } : undefined}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
             <input
               id="brand-bg"
-              type="text"
+              type="url"
               maxLength={SCHEMA_LIMITS.BACKDROP_URL_MAX}
               value={draft.backdropUrl}
               onChange={(e) => setDraft({ ...draft, backdropUrl: e.target.value })}
@@ -210,7 +177,7 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
                     key={key}
                     type="button"
                     onClick={() => setDraft({ ...draft, accentColor: key })}
-                    className={`px-2 py-2 rounded-lg border text-xs font-medium transition-colors flex flex-col items-center gap-1.5 cursor-pointer ${
+                    className={`px-2 py-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1.5 cursor-pointer ${
                       selected
                         ? 'border-white/70 bg-[#1A202E] text-white'
                         : 'border-[#232A3B] bg-[#0B0E14] text-slate-400 hover:text-slate-200'
@@ -229,10 +196,7 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
           </div>
 
           <div>
-            <label
-              htmlFor="brand-disclaimer"
-              className="block text-xs font-medium text-slate-300 mb-1"
-            >
+            <label htmlFor="brand-disclaimer" className="block text-xs font-medium text-slate-300 mb-1">
               Aviso exibido abaixo do player
             </label>
             <textarea
@@ -254,7 +218,10 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#232A3B]">
             <button
               type="button"
-              onClick={handleReset}
+              onClick={() => {
+                setDraft({ ...DEFAULT_BRANDING });
+                setError('');
+              }}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -265,33 +232,39 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
               {savedNotice && (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
                   <Check className="w-3.5 h-3.5" />
-                  Marca salva
+                  Marca sincronizada
                 </span>
               )}
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60 transition-colors cursor-pointer"
+                className="px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer"
                 style={{ backgroundColor: accent.primary }}
               >
-                {saving ? 'Salvando...' : 'Salvar identidade'}
+                {saving ? 'Salvando...' : 'Salvar e sincronizar'}
               </button>
             </div>
           </div>
         </form>
 
-        {/* Live White-Label Preview */}
         <div className="xl:col-span-5 space-y-3">
           <p className="text-xs font-medium text-slate-400">Prévia ao vivo do player</p>
-          <div className="relative aspect-video rounded-xl overflow-hidden border border-[#232A3B] bg-[#07090D] flex flex-col justify-between p-5">
-            <img
-              src={previewBackdrop}
-              alt="Prévia do plano de fundo selecionado"
-              referrerPolicy="no-referrer"
-              onError={() => setPreviewFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover opacity-50"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/95 via-[#07090D]/60 to-[#07090D]/40" />
+          <div
+            className="relative aspect-video rounded-xl overflow-hidden border border-[#232A3B] flex flex-col justify-between p-5"
+            style={{
+              background: `radial-gradient(circle at 25% 25%, ${accent.soft}, transparent 60%), #07090D`,
+            }}
+          >
+            {canShowBackdropImg && (
+              <img
+                src={draft.backdropUrl}
+                alt="Prévia do plano de fundo selecionado"
+                referrerPolicy="no-referrer"
+                onError={() => setPreviewFailed(true)}
+                className="absolute inset-0 w-full h-full object-cover opacity-50"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/95 via-[#07090D]/55 to-[#07090D]/35" />
 
             <div className="relative z-10 flex items-center gap-2.5">
               <BrandLogo

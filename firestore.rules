@@ -2,35 +2,17 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Core primitives
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
-    }
-
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function isOwner(ownerId) {
-      return isVerified() && request.auth.uid == ownerId;
-    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isValidId(id) { return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function isValidHash(hash) { return hash is string && hash.size() == 64 && hash.matches('^[0-9a-f]{64}$'); }
+    function isOwner(ownerId) { return isVerified() && request.auth.uid == ownerId; }
 
     function isOptionalHttpOrAssetUrl(url, maxLen) {
       return url is string && url.size() <= maxLen && (
@@ -41,17 +23,13 @@ service cloud.firestore {
     }
 
     function isOptionalHttpUrl(url, maxLen) {
-      return url is string && url.size() <= maxLen && (
-        url == '' ||
-        url.matches('^https?://.+')
-      );
+      return url is string && url.size() <= maxLen && (url == '' || url.matches('^https?://.+'));
     }
 
     function isStrictHttpUrl(url, minLen, maxLen) {
       return url is string && url.size() >= minLen && url.size() <= maxLen && url.matches('^https?://.+');
     }
 
-    // Entity validation blueprints (safe for both create and update)
     function isValidWorkspace(data, ownerId) {
       return data.keys().hasAll([
           'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
@@ -133,7 +111,58 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Operator Workspace & Branding (private single-document config)
+    function isValidDeviceConfig(data) {
+      return data.keys().hasAll([
+          'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
+          'accentColor', 'supportContact', 'disclaimerText',
+          'serverDns', 'playlistUrl', 'status', 'expiresAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
+          'accentColor', 'supportContact', 'disclaimerText',
+          'serverDns', 'playlistUrl', 'status', 'expiresAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
+        && data.tagline is string && data.tagline.size() <= 140
+        && isOptionalHttpUrl(data.logoUrl, 500)
+        && isOptionalHttpOrAssetUrl(data.backdropUrl, 500)
+        && data.accentColor in ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate']
+        && data.supportContact is string && data.supportContact.size() <= 120
+        && data.disclaimerText is string && data.disclaimerText.size() <= 240
+        && isOptionalHttpUrl(data.serverDns, 300)
+        && isOptionalHttpUrl(data.playlistUrl, 500)
+        && data.status in ['active', 'suspended']
+        && data.expiresAt is string && data.expiresAt.size() == 10
+        && data.expiresAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.updatedAt is timestamp;
+    }
+
+    match /deviceConfigs/{lookupHash} {
+      allow get: if isValidHash(lookupHash);
+      allow list: if false;
+      allow create: if isValidHash(lookupHash)
+        && isVerified()
+        && isValidDeviceConfig(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidHash(lookupHash)
+        && isVerified()
+        && isValidDeviceConfig(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'appName', 'tagline', 'logoUrl', 'backdropUrl',
+          'accentColor', 'supportContact', 'disclaimerText',
+          'serverDns', 'playlistUrl', 'status', 'expiresAt', 'updatedAt'
+        ]);
+      allow delete: if isValidHash(lookupHash)
+        && isVerified()
+        && existing().ownerId == request.auth.uid;
+    }
+
     match /workspaces/{ownerId} {
       allow get: if isValidId(ownerId) && isOwner(ownerId);
       allow list: if false;
@@ -154,7 +183,6 @@ service cloud.firestore {
         ]);
       allow delete: if isValidId(ownerId) && isOwner(ownerId);
 
-      // Server / DNS Profiles
       match /servers/{serverId} {
         allow get: if isValidId(ownerId) && isValidId(serverId) && isOwner(ownerId);
         allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
@@ -177,7 +205,6 @@ service cloud.firestore {
         allow delete: if isValidId(ownerId) && isValidId(serverId) && isOwner(ownerId);
       }
 
-      // Client Devices / MAC Activations
       match /devices/{deviceId} {
         allow get: if isValidId(ownerId) && isValidId(deviceId) && isOwner(ownerId);
         allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
@@ -196,7 +223,6 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Full edit by owner
             (incoming().diff(existing()).affectedKeys().hasOnly([
               'macAddress', 'clientName', 'deviceKey', 'serverId',
               'serverDnsSnapshot', 'playlistUrl', 'status', 'expiresAt', 'notes', 'updatedAt'
@@ -206,13 +232,10 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/workspaces/$(ownerId)/servers/$(incoming().serverId))
             ))
             ||
-            // Action: Bulk DNS swap snapshot sync
             incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'updatedAt'])
             ||
-            // Action: Unlink deleted server from device
             (incoming().serverId == '' && incoming().diff(existing()).affectedKeys().hasOnly(['serverId', 'serverDnsSnapshot', 'updatedAt']))
             ||
-            // Action: Quick renew / status toggle
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             ||
             incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt', 'status', 'updatedAt'])
@@ -220,7 +243,6 @@ service cloud.firestore {
         allow delete: if isValidId(ownerId) && isValidId(deviceId) && isOwner(ownerId);
       }
 
-      // Saved Authorized M3U Playlists
       match /playlists/{playlistId} {
         allow get: if isValidId(ownerId) && isValidId(playlistId) && isOwner(ownerId);
         allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;

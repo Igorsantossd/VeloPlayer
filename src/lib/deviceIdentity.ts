@@ -1,4 +1,4 @@
-import { generateDeviceKey, generateMacAddress } from './validators';
+import { generateDeviceKey, generateMacAddress, normalizeMacInput } from './validators';
 
 const DEVICE_MAC_KEY = 'veloplayer_device_mac_v1';
 const DEVICE_KEY_KEY = 'veloplayer_device_key_v1';
@@ -8,11 +8,6 @@ export interface DeviceIdentity {
   deviceKey: string;
 }
 
-/**
- * Retrieves or creates a persistent, unique device identifier formatted as a MAC address.
- * Modern Android (10+) and browsers block access to the physical Wi-Fi MAC for privacy,
- * so this locally administered identifier stays stable per installation.
- */
 export function getOrCreateDeviceIdentity(): DeviceIdentity {
   try {
     let mac = localStorage.getItem(DEVICE_MAC_KEY);
@@ -35,4 +30,18 @@ export function getOrCreateDeviceIdentity(): DeviceIdentity {
       deviceKey: generateDeviceKey(),
     };
   }
+}
+
+export async function computeDeviceLookupHash(
+  macAddress: string,
+  deviceKey: string,
+): Promise<string> {
+  const normalizedMac = normalizeMacInput(macAddress);
+  const normalizedKey = deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  const input = `${normalizedMac}:${normalizedKey}`;
+  const data = new TextEncoder().encode(input);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }

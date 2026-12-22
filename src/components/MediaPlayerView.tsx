@@ -18,16 +18,14 @@ import {
 } from 'lucide-react';
 import {
   ACCENT_PRESETS,
-  DEFAULT_BACKDROP_PATH,
   type PlaylistItem,
   type SavedPlaylist,
   type WorkspaceBranding,
 } from '../types';
 import { fetchAuthorizedM3u, parseM3uText } from '../lib/m3uParser';
 import { isValidHttpUrl } from '../lib/validators';
-import { BrandLogo } from './BrandLogo';
-
 import type { DeviceIdentity } from '../lib/deviceIdentity';
+import { BrandLogo } from './BrandLogo';
 
 interface MediaPlayerViewProps {
   branding: WorkspaceBranding;
@@ -57,10 +55,10 @@ export function MediaPlayerView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [items, setItems] = useState<PlaylistItem[]>([]);
-  const [sourceLabel, setSourceLabel] = useState<string>('');
+  const [sourceLabel, setSourceLabel] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [selectedGroup, setSelectedGroup] = useState<string>('Todos');
+  const [selectedGroup, setSelectedGroup] = useState('Todos');
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
@@ -101,7 +99,7 @@ export function MediaPlayerView({
     try {
       localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favorites.slice(0, 200)));
     } catch {
-      // Ignore storage limits
+      // ignore
     }
   }, [favorites]);
 
@@ -140,7 +138,6 @@ export function MediaPlayerView({
     }
   }, [initialPlaylistUrl]);
 
-  // Attach HLS or native playback when activeItem changes
   useEffect(() => {
     const video = videoRef.current;
     if (hlsRef.current) {
@@ -158,8 +155,7 @@ export function MediaPlayerView({
     setPlaybackError('');
     setBuffering(true);
     const streamUrl = activeItem.url;
-    const isMixedContent =
-      window.location.protocol === 'https:' && /^http:\/\//i.test(streamUrl);
+    const isMixedContent = window.location.protocol === 'https:' && /^http:\/\//i.test(streamUrl);
     const looksHls = /\.m3u8(\?|$)/i.test(streamUrl) || streamUrl.toLowerCase().includes('m3u8');
 
     const tryNativePlayback = () => {
@@ -209,13 +205,10 @@ export function MediaPlayerView({
         if (data.fatal) {
           hls.destroy();
           hlsRef.current = null;
-
-          // Attempt native WebView/browser HLS fallback before failing
           if (video.canPlayType('application/vnd.apple.mpegurl')) {
             tryNativePlayback();
             return;
           }
-
           setBuffering(false);
           setIsPlaying(false);
           if (isMixedContent) {
@@ -267,17 +260,9 @@ export function MediaPlayerView({
         return false;
       }
       if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) || (item.group || '').toLowerCase().includes(q)
-      );
+      return item.name.toLowerCase().includes(q) || (item.group || '').toLowerCase().includes(q);
     });
   }, [items, search, selectedGroup, favorites]);
-
-  const toggleFavorite = (url: string) => {
-    setFavorites((prev) =>
-      prev.includes(url) ? prev.filter((item) => item !== url) : [...prev, url],
-    );
-  };
 
   const handleFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -317,7 +302,6 @@ export function MediaPlayerView({
       setImportError('Informe uma URL válida começando com http:// ou https://');
       return;
     }
-
     const newItem: PlaylistItem = {
       id: `manual_${Date.now().toString(36)}`,
       name,
@@ -332,39 +316,9 @@ export function MediaPlayerView({
     setIsImportOpen(false);
   };
 
-  const handlePlayPause = () => {
-    const video = videoRef.current;
-    if (!video || !activeItem) return;
-    if (video.paused) {
-      video
-        .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => setIsPlaying(false));
-    } else {
-      video.pause();
-      setIsPlaying(false);
-    }
-  };
-
-  const handleToggleMute = () => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = !video.muted;
-    setIsMuted(video.muted);
-  };
-
-  const handleFullscreen = () => {
-    const target = playerShellRef.current;
-    if (!target) return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen();
-    } else if (target.requestFullscreen) {
-      void target.requestFullscreen();
-    }
-  };
-
-  const backdropSrc =
-    !backdropFailed && branding.backdropUrl ? branding.backdropUrl : DEFAULT_BACKDROP_PATH;
+  const canShowBackdropImg = Boolean(
+    branding.backdropUrl && isValidHttpUrl(branding.backdropUrl) && !backdropFailed,
+  );
 
   return (
     <div className="space-y-6">
@@ -419,7 +373,6 @@ export function MediaPlayerView({
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Main Video Viewport */}
         <div className="xl:col-span-8 space-y-3">
           <div
             ref={playerShellRef}
@@ -441,9 +394,7 @@ export function MediaPlayerView({
                     if (!hlsRef.current) {
                       setBuffering(false);
                       setIsPlaying(false);
-                      setPlaybackError(
-                        'Não foi possível carregar este fluxo diretamente no navegador.',
-                      );
+                      setPlaybackError('Não foi possível carregar este fluxo diretamente no navegador.');
                     }
                   }}
                   className={`w-full h-full bg-black ${coverFit ? 'object-cover' : 'object-contain'}`}
@@ -474,22 +425,35 @@ export function MediaPlayerView({
                   </div>
                 )}
 
-                {/* Minimal Player Controls */}
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-4 py-3 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"
-                      onClick={handlePlayPause}
+                      onClick={() => {
+                        const v = videoRef.current;
+                        if (!v) return;
+                        if (v.paused) {
+                          v.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+                        } else {
+                          v.pause();
+                          setIsPlaying(false);
+                        }
+                      }}
                       aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
-                      className="w-9 h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                      className="w-9 h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer"
                     >
                       {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                     </button>
                     <button
                       type="button"
-                      onClick={handleToggleMute}
+                      onClick={() => {
+                        const v = videoRef.current;
+                        if (!v) return;
+                        v.muted = !v.muted;
+                        setIsMuted(v.muted);
+                      }}
                       aria-label={isMuted ? 'Ativar áudio' : 'Silenciar'}
-                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
                     >
                       {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                     </button>
@@ -503,7 +467,7 @@ export function MediaPlayerView({
                     <button
                       type="button"
                       onClick={() => setCoverFit((v) => !v)}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {coverFit ? 'Ajustar' : 'Preencher'}
                     </button>
@@ -511,15 +475,20 @@ export function MediaPlayerView({
                       type="button"
                       onClick={() => setReloadTick((n) => n + 1)}
                       aria-label="Recarregar transmissão"
-                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
                     >
                       <RefreshCw className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
-                      onClick={handleFullscreen}
+                      onClick={() => {
+                        const el = playerShellRef.current;
+                        if (!el) return;
+                        if (document.fullscreenElement) void document.exitFullscreen();
+                        else if (el.requestFullscreen) void el.requestFullscreen();
+                      }}
                       aria-label="Tela cheia"
-                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
                     >
                       <Maximize2 className="w-4 h-4" />
                     </button>
@@ -527,15 +496,22 @@ export function MediaPlayerView({
                 </div>
               </>
             ) : (
-              <div className="relative w-full h-full flex items-center justify-center p-6 text-center">
-                <img
-                  src={backdropSrc}
-                  alt="Fundo personalizável do reprodutor"
-                  referrerPolicy="no-referrer"
-                  onError={() => setBackdropFailed(true)}
-                  className="absolute inset-0 w-full h-full object-cover opacity-45"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/95 via-[#07090D]/65 to-[#07090D]/55" />
+              <div
+                className="relative w-full h-full flex items-center justify-center p-6 text-center"
+                style={{
+                  background: `radial-gradient(circle at 25% 25%, ${accent.soft}, transparent 55%), radial-gradient(circle at 80% 80%, rgba(30,41,59,0.5), transparent 55%), #07090D`,
+                }}
+              >
+                {canShowBackdropImg && (
+                  <img
+                    src={branding.backdropUrl}
+                    alt="Fundo personalizável do reprodutor"
+                    referrerPolicy="no-referrer"
+                    onError={() => setBackdropFailed(true)}
+                    className="absolute inset-0 w-full h-full object-cover opacity-45"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/90 via-[#07090D]/55 to-[#07090D]/45" />
                 <div className="relative z-10 max-w-md space-y-4">
                   <div className="flex justify-center">
                     <BrandLogo
@@ -550,8 +526,8 @@ export function MediaPlayerView({
                       Nenhuma lista carregada
                     </h2>
                     <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
-                      Este player inicia vazio. Importe um arquivo .m3u local, informe a URL de uma
-                      playlist autorizada ou adicione um stream direto.
+                      Importe um arquivo .m3u local, informe a URL de uma playlist autorizada ou
+                      adicione um stream direto.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -562,7 +538,7 @@ export function MediaPlayerView({
                         setImportError('');
                         setIsImportOpen(true);
                       }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer"
                       style={{ backgroundColor: accent.primary }}
                     >
                       <Upload className="w-3.5 h-3.5" />
@@ -575,7 +551,7 @@ export function MediaPlayerView({
                         setImportError('');
                         setIsImportOpen(true);
                       }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-lg cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
                       Informar URL
@@ -606,7 +582,6 @@ export function MediaPlayerView({
           </div>
         </div>
 
-        {/* Playlist Browser Column */}
         <div className="xl:col-span-4 bg-[#121620] border border-[#232A3B] rounded-xl flex flex-col max-h-[580px]">
           <div className="p-4 border-b border-[#232A3B] space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -645,7 +620,7 @@ export function MediaPlayerView({
                       key={group}
                       type="button"
                       onClick={() => setSelectedGroup(group)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
                         active
                           ? 'text-white'
                           : 'text-slate-400 bg-[#0B0E14] hover:text-slate-200 border border-[#232A3B]'
@@ -668,7 +643,7 @@ export function MediaPlayerView({
                 return (
                   <div
                     key={item.id}
-                    className={`flex items-center gap-3 px-4 py-3 transition-colors ${
+                    className={`flex items-center gap-3 px-4 py-3 ${
                       isSelected ? 'bg-white/[0.06]' : 'hover:bg-white/[0.03]'
                     }`}
                   >
@@ -690,9 +665,15 @@ export function MediaPlayerView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => toggleFavorite(item.url)}
+                      onClick={() =>
+                        setFavorites((prev) =>
+                          prev.includes(item.url)
+                            ? prev.filter((x) => x !== item.url)
+                            : [...prev, item.url],
+                        )
+                      }
                       aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
-                      className={`p-2 rounded-md transition-colors shrink-0 cursor-pointer ${
+                      className={`p-2 rounded-md shrink-0 cursor-pointer ${
                         isFav ? 'text-rose-400' : 'text-slate-500 hover:text-slate-200'
                       }`}
                     >
@@ -711,17 +692,15 @@ export function MediaPlayerView({
 
                 {items.length === 0 && savedPlaylists.length > 0 && (
                   <div className="text-left space-y-2 pt-2 border-t border-[#232A3B]">
-                    <p className="text-xs font-medium text-slate-300">Playlists salvas</p>
+                    <p className="text-xs font-medium text-slate-300">Playlists disponíveis</p>
                     {savedPlaylists.map((playlist) => (
                       <button
                         key={playlist.id}
                         type="button"
                         onClick={() => void loadFromUrl(playlist.url, playlist.name)}
-                        className="w-full text-left px-3 py-2.5 rounded-lg bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 transition-colors cursor-pointer"
+                        className="w-full text-left px-3 py-2.5 rounded-lg bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 cursor-pointer"
                       >
-                        <p className="text-sm font-medium text-slate-100 truncate">
-                          {playlist.name}
-                        </p>
+                        <p className="text-sm font-medium text-slate-100 truncate">{playlist.name}</p>
                         <p className="text-xs text-slate-500 font-mono truncate mt-0.5">
                           {playlist.url}
                         </p>
@@ -735,17 +714,15 @@ export function MediaPlayerView({
         </div>
       </div>
 
-      {/* Import Modal */}
       {isImportOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="import-modal-title"
         >
           <div className="w-full max-w-lg bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#232A3B]">
-              <h2 id="import-modal-title" className="font-display text-base font-semibold text-white">
+              <h2 className="font-display text-base font-semibold text-white">
                 Carregar lista autorizada
               </h2>
               <button
@@ -774,10 +751,8 @@ export function MediaPlayerView({
                       setImportTab(key);
                       setImportError('');
                     }}
-                    className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      importTab === key
-                        ? 'bg-[#1D2433] text-white'
-                        : 'text-slate-400 hover:text-slate-200'
+                    className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                      importTab === key ? 'bg-[#1D2433] text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     {label}
@@ -796,10 +771,7 @@ export function MediaPlayerView({
                   className="space-y-4"
                 >
                   <div>
-                    <label
-                      htmlFor="m3u-url-input"
-                      className="block text-xs font-medium text-slate-300 mb-1.5"
-                    >
+                    <label htmlFor="m3u-url-input" className="block text-xs font-medium text-slate-300 mb-1.5">
                       Endereço direto (.m3u ou .m3u8)
                     </label>
                     <input
@@ -812,10 +784,6 @@ export function MediaPlayerView({
                       className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2.5 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
                     />
                   </div>
-                  <p className="text-xs text-slate-400">
-                    A lista é lida apenas no seu navegador. Caso o servidor bloqueie CORS, envie o
-                    arquivo pela aba Arquivo local.
-                  </p>
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
@@ -849,15 +817,11 @@ export function MediaPlayerView({
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={importLoading}
-                    className="w-full border border-dashed border-[#364159] hover:border-slate-400 rounded-xl p-8 text-center transition-colors cursor-pointer bg-[#0B0E14]"
+                    className="w-full border border-dashed border-[#364159] hover:border-slate-400 rounded-xl p-8 text-center bg-[#0B0E14] cursor-pointer"
                   >
                     <Upload className="w-6 h-6 text-slate-400 mx-auto mb-2.5" />
-                    <p className="text-sm font-medium text-slate-200">
-                      Selecionar arquivo .m3u ou .m3u8
-                    </p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Processamento local — o arquivo não é enviado a servidores externos.
-                    </p>
+                    <p className="text-sm font-medium text-slate-200">Selecionar arquivo .m3u ou .m3u8</p>
+                    <p className="text-xs text-slate-500 mt-1">Processamento local no aparelho.</p>
                   </button>
                 </div>
               )}
@@ -865,10 +829,7 @@ export function MediaPlayerView({
               {importTab === 'manual' && (
                 <form onSubmit={handleAddManual} className="space-y-3">
                   <div>
-                    <label
-                      htmlFor="manual-name"
-                      className="block text-xs font-medium text-slate-300 mb-1"
-                    >
+                    <label htmlFor="manual-name" className="block text-xs font-medium text-slate-300 mb-1">
                       Título
                     </label>
                     <input
@@ -879,14 +840,11 @@ export function MediaPlayerView({
                       value={manualName}
                       onChange={(e) => setManualName(e.target.value)}
                       placeholder="Ex.: Transmissão Institucional"
-                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label
-                      htmlFor="manual-group"
-                      className="block text-xs font-medium text-slate-300 mb-1"
-                    >
+                    <label htmlFor="manual-group" className="block text-xs font-medium text-slate-300 mb-1">
                       Categoria
                     </label>
                     <input
@@ -896,14 +854,11 @@ export function MediaPlayerView({
                       value={manualGroup}
                       onChange={(e) => setManualGroup(e.target.value)}
                       placeholder="Geral"
-                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label
-                      htmlFor="manual-url"
-                      className="block text-xs font-medium text-slate-300 mb-1"
-                    >
+                    <label htmlFor="manual-url" className="block text-xs font-medium text-slate-300 mb-1">
                       URL do stream (http/https)
                     </label>
                     <input
@@ -913,7 +868,7 @@ export function MediaPlayerView({
                       value={manualUrl}
                       onChange={(e) => setManualUrl(e.target.value)}
                       placeholder="https://seu-dominio.exemplo/stream.m3u8"
-                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none"
                     />
                   </div>
                   <div className="flex justify-end gap-2 pt-2">

@@ -39,7 +39,7 @@ export interface ClientDevice {
   serverDnsSnapshot: string;
   playlistUrl: string;
   status: DeviceStatus;
-  expiresAt: string; // YYYY-MM-DD
+  expiresAt: string;
   notes: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -52,6 +52,22 @@ export interface SavedPlaylist {
   url: string;
   description: string;
   createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface DeviceConfigRecord {
+  ownerId: string;
+  appName: string;
+  tagline: string;
+  logoUrl: string;
+  backdropUrl: string;
+  accentColor: AccentKey;
+  supportContact: string;
+  disclaimerText: string;
+  serverDns: string;
+  playlistUrl: string;
+  status: DeviceStatus;
+  expiresAt: string;
   updatedAt?: Timestamp;
 }
 
@@ -149,14 +165,14 @@ export const ACCENT_PRESETS: Record<
   },
 };
 
-export const DEFAULT_BACKDROP_PATH = '/src/assets/images/default_player_backdrop_1797967681218.jpg';
-export const ADMIN_BANNER_PATH = '/src/assets/images/admin_brand_banner_1797967681998.jpg';
+export const DEFAULT_BACKDROP_PATH = '';
+export const ADMIN_BANNER_PATH = '';
 
 export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   appName: 'VeloPlayer',
   tagline: 'Reprodutor de mídia white-label para listas próprias e autorizadas.',
   logoUrl: '',
-  backdropUrl: DEFAULT_BACKDROP_PATH,
+  backdropUrl: '',
   accentColor: 'amber',
   supportContact: '',
   disclaimerText:

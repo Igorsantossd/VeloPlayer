@@ -91,7 +91,7 @@ export async function registerAdminAccount(
   try {
     await sendEmailVerification(credential.user);
   } catch {
-    // Non-fatal if verification mail throttling triggers
+    // Non-fatal
   }
   return credential.user;
 }
