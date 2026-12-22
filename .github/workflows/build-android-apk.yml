@@ -54,6 +54,12 @@ jobs:
             echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
           fi
 
+      - name: Cache Android debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-${{ github.repository }}
+
       - name: Install Capacitor Android packages
         run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 
@@ -64,11 +70,16 @@ jobs:
           fi
           npx cap sync android
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
-          fi
-          cat "$MANIFEST"
+          node -e '
+            const fs = require("fs");
+            const file = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(file, "utf8");
+            if (!xml.includes("android:usesCleartextTraffic")) {
+              xml = xml.replace(/<application(\s|>)/, "<application android:usesCleartextTraffic=\"true\"$1");
+              fs.writeFileSync(file, xml, "utf8");
+            }
+          '
+          cat android/app/src/main/AndroidManifest.xml
 
       - name: Accept Android SDK licenses and ensure target platform
         run: |
