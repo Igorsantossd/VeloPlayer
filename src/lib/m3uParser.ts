@@ -1,6 +1,19 @@
 import type { PlaylistItem } from '../types';
 import { isValidHttpUrl } from './validators';
 
+interface CapacitorHttpBridge {
+  get(options: { url: string }): Promise<{ status: number; data: unknown }>;
+}
+
+interface CapacitorHttpWindow extends Window {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+    Plugins?: {
+      CapacitorHttp?: CapacitorHttpBridge;
+    };
+  };
+}
+
 export function parseM3uText(content: string): PlaylistItem[] {
   const lines = content
     .replace(/^\uFEFF/, '')
@@ -54,18 +67,40 @@ export function parseM3uText(content: string): PlaylistItem[] {
   return items;
 }
 
+async function fetchTextResilient(url: string): Promise<string> {
+  if (typeof window !== 'undefined') {
+    const cap = (window as CapacitorHttpWindow).Capacitor;
+    const httpPlugin = cap?.isNativePlatform?.() ? cap.Plugins?.CapacitorHttp : undefined;
+    if (httpPlugin?.get) {
+      try {
+        const res = await httpPlugin.get({ url });
+        if (res.status >= 400) {
+          throw new Error(`Servidor retornou status ${res.status}.`);
+        }
+        return typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('Servidor retornou status')) {
+          throw err;
+        }
+        // Fallback to standard fetch below
+      }
+    }
+  }
+
+  const response = await fetch(url, { method: 'GET' });
+  if (!response.ok) {
+    throw new Error(`Servidor retornou status ${response.status}.`);
+  }
+  return response.text();
+}
+
 export async function fetchAuthorizedM3u(url: string): Promise<PlaylistItem[]> {
   if (!isValidHttpUrl(url)) {
     throw new Error('Informe uma URL válida começando com http:// ou https://');
   }
 
   const trimmed = url.trim();
-  const response = await fetch(trimmed, { method: 'GET' });
-  if (!response.ok) {
-    throw new Error(`Servidor retornou status ${response.status}.`);
-  }
-
-  const text = await response.text();
+  const text = await fetchTextResilient(trimmed);
   if (text.trim().startsWith('#EXT-X-STREAM-INF') || text.trim().startsWith('#EXT-X-TARGETDURATION')) {
     return [
       {

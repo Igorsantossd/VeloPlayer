@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
 import {
   Check,
   Copy,
@@ -22,12 +21,9 @@ import {
   type NavSection,
   type WorkspaceBranding,
 } from './types';
-import { auth, db, logoutAccount, resendVerificationMail } from './lib/firebase';
-import {
-  computeDeviceLookupHash,
-  getOrCreateDeviceIdentity,
-  type DeviceIdentity,
-} from './lib/deviceIdentity';
+import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
+import { getOrCreateDeviceIdentity, type DeviceIdentity } from './lib/deviceIdentity';
+import { fetchDeviceConfigByIdentity } from './lib/deviceSync';
 import { daysUntilIso, formatIsoPtBr } from './lib/validators';
 import { useWorkspace } from './hooks/useWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -55,6 +51,7 @@ type SyncState = 'idle' | 'syncing' | 'linked' | 'unlinked' | 'error';
 
 function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdentity }) {
   const [syncState, setSyncState] = useState<SyncState>('idle');
+  const [syncError, setSyncError] = useState('');
   const [syncedConfig, setSyncedConfig] = useState<DeviceConfigRecord | null>(null);
   const [pendingPlaylistUrl, setPendingPlaylistUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -85,31 +82,34 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
 
   const syncWithPanel = useCallback(async () => {
     setSyncState('syncing');
-    try {
-      const hash = await computeDeviceLookupHash(
-        deviceIdentity.macAddress,
-        deviceIdentity.deviceKey,
-      );
-      const snap = await getDoc(doc(db, 'deviceConfigs', hash));
-      if (!snap.exists()) {
-        setSyncedConfig(null);
-        setSyncState('unlinked');
-        return;
-      }
-      const data = snap.data() as DeviceConfigRecord;
+    setSyncError('');
+    const result = await fetchDeviceConfigByIdentity(deviceIdentity);
+    if (result.state === 'linked') {
+      const data = result.config;
       setSyncedConfig(data);
       setSyncState('linked');
       const remaining = daysUntilIso(data.expiresAt);
       if (data.status === 'active' && remaining >= 0 && data.playlistUrl) {
         setPendingPlaylistUrl(data.playlistUrl);
       }
-    } catch {
+    } else if (result.state === 'unlinked') {
+      setSyncedConfig(null);
+      setSyncState('unlinked');
+    } else {
       setSyncState('error');
+      setSyncError(result.errorMessage);
     }
-  }, [deviceIdentity.macAddress, deviceIdentity.deviceKey]);
+  }, [deviceIdentity]);
 
   useEffect(() => {
     void syncWithPanel();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncWithPanel();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [syncWithPanel]);
 
   const handleCopyIdentity = async () => {
@@ -139,7 +139,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
-      <header className="sticky top-0 z-30 min-h-14 px-4 sm:px-6 py-2 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex flex-wrap items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 min-h-14 px-4 sm:px-6 py-2 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
           <BrandLogo
             logoUrl={branding.logoUrl}
@@ -150,14 +150,14 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
           <span className="font-display text-base font-bold tracking-tight text-white">
             {branding.appName}
           </span>
-          <span className="hidden sm:inline text-xs text-slate-500">·</span>
+          <span className="text-xs text-slate-500">·</span>
           <span
-            className={`hidden sm:inline text-xs font-medium ${
-              isBlocked
+            className={`text-xs font-medium ${
+              syncState === 'error' || isBlocked
                 ? 'text-rose-400'
                 : syncedConfig
                   ? 'text-emerald-400'
-                  : 'text-slate-400'
+                  : 'text-amber-400'
             }`}
           >
             {statusLabel}
@@ -194,7 +194,42 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col">
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-col gap-4">
+        {syncState === 'error' && syncError && (
+          <div
+            className="px-4 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex flex-wrap items-center justify-between gap-2"
+            role="alert"
+          >
+            <span>{syncError}</span>
+            <button
+              type="button"
+              onClick={() => void syncWithPanel()}
+              className="underline font-medium text-rose-200 cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        )}
+
+        {syncState === 'unlinked' && (
+          <div className="px-4 py-2.5 rounded-lg bg-[#121620] border border-[#232A3B] text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Dispositivo ainda não vinculado no painel. Cadastre o MAC{' '}
+              <span className="font-mono text-white">{deviceIdentity.macAddress}</span> e Chave{' '}
+              <span className="font-mono text-amber-400">{deviceIdentity.deviceKey}</span> no painel web e toque em atualizar.
+            </span>
+          </div>
+        )}
+
+        {syncedConfig && !isBlocked && syncedConfig.serverDns && (
+          <div className="px-4 py-2 rounded-lg bg-[#121620] border border-[#232A3B] text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Servidor vinculado:{' '}
+              <span className="font-mono text-slate-200 break-all">{syncedConfig.serverDns}</span>
+            </span>
+            <span className="text-emerald-400 font-medium">Sincronizado com o painel</span>
+          </div>
+        )}
         {isBlocked && syncedConfig ? (
           <div className="flex-1 flex items-center justify-center py-12">
             <div className="w-full max-w-md bg-[#121620] border border-[#232A3B] rounded-xl p-7 text-center space-y-4">
