@@ -37,7 +37,15 @@ export function buildGlobalM3uUrl(
   if (!cleanDns || !cleanUser || !cleanPass) return '';
   if (!isValidHttpUrl(cleanDns)) return '';
   const fmt = output === 'ts' ? 'ts' : 'm3u8';
-  return `${cleanDns}/get.php?username=${encodeURIComponent(cleanUser)}&password=${encodeURIComponent(cleanPass)}&type=m3u_plus&output=${fmt}`;
+  let baseUrl = cleanDns;
+  if (/\/get\.php/i.test(cleanDns)) {
+    try {
+      baseUrl = new URL(cleanDns).origin;
+    } catch {
+      return cleanDns;
+    }
+  }
+  return `${baseUrl}/get.php?username=${encodeURIComponent(cleanUser)}&password=${encodeURIComponent(cleanPass)}&type=m3u_plus&output=${fmt}`;
 }
 
 export function normalizeMacInput(raw: string): string {

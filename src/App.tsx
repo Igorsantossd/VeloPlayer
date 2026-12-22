@@ -53,7 +53,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   const [syncState, setSyncState] = useState<SyncState>('idle');
   const [syncError, setSyncError] = useState('');
   const [syncedConfig, setSyncedConfig] = useState<DeviceConfigRecord | null>(null);
-  const [pendingPlaylistUrl, setPendingPlaylistUrl] = useState<string | null>(null);
+  const [playlistSyncTick, setPlaylistSyncTick] = useState(0);
   const [copiedField, setCopiedField] = useState<'mac' | 'key' | 'both' | null>(null);
 
   const branding: WorkspaceBranding = syncedConfig
@@ -80,7 +80,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     root.style.setProperty('--accent-border', accent.border);
   }, [branding.appName, accent]);
 
-  const syncWithPanel = useCallback(async () => {
+  const syncWithPanel = useCallback(async (forcePlaylistReload = false) => {
     setSyncState((prev) => (prev === 'linked' ? 'linked' : 'syncing'));
     setSyncError('');
     const result = await fetchDeviceConfigByIdentity(deviceIdentity);
@@ -89,14 +89,11 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
       setSyncedConfig(data);
       setSyncState('linked');
       const remaining = daysUntilIso(data.expiresAt);
-      if (data.status === 'active' && remaining >= 0 && data.playlistUrl) {
-        setPendingPlaylistUrl((prev) => (prev === data.playlistUrl ? prev : data.playlistUrl));
-      } else {
-        setPendingPlaylistUrl(null);
+      if (forcePlaylistReload && data.status === 'active' && remaining >= 0 && data.playlistUrl) {
+        setPlaylistSyncTick((n) => n + 1);
       }
     } else if (result.state === 'unlinked') {
       setSyncedConfig(null);
-      setPendingPlaylistUrl(null);
       setSyncState('unlinked');
     } else {
       setSyncState('error');
@@ -252,7 +249,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => void syncWithPanel()}
+                onClick={() => void syncWithPanel(true)}
                 disabled={syncState === 'syncing'}
                 className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer"
                 style={{ backgroundColor: accent.primary }}
@@ -326,7 +323,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
 
           <button
             type="button"
-            onClick={() => void syncWithPanel()}
+            onClick={() => void syncWithPanel(true)}
             disabled={syncState === 'syncing'}
             title="Atualizar lista e status"
             aria-label="Atualizar lista e status"
@@ -351,8 +348,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
               },
             ]}
             deviceIdentity={deviceIdentity}
-            initialPlaylistUrl={pendingPlaylistUrl}
-            onConsumeInitialUrl={() => setPendingPlaylistUrl(null)}
+            reloadTrigger={playlistSyncTick}
             kioskMode
           />
         ) : (
@@ -364,7 +360,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
               </p>
               <button
                 type="button"
-                onClick={() => void syncWithPanel()}
+                onClick={() => void syncWithPanel(true)}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer"
                 style={{ backgroundColor: accent.primary }}
               >

@@ -1,4 +1,5 @@
 import type { PlaylistItem } from '../types';
+import { fetchTextWithNativeAndroid } from './nativePlayer';
 import { isValidHttpUrl } from './validators';
 
 interface CapacitorHttpBridge {
@@ -68,6 +69,13 @@ export function parseM3uText(content: string): PlaylistItem[] {
 }
 
 async function fetchTextResilient(url: string): Promise<string> {
+  // 1. Native Android HttpURLConnection (zero CORS, zero Mixed Content, cross-protocol redirects)
+  const nativeBody = await fetchTextWithNativeAndroid(url);
+  if (nativeBody !== null) {
+    return nativeBody;
+  }
+
+  // 2. CapacitorHttp fallback for older APK builds
   if (typeof window !== 'undefined') {
     const cap = (window as CapacitorHttpWindow).Capacitor;
     const httpPlugin = cap?.isNativePlatform?.() ? cap.Plugins?.CapacitorHttp : undefined;
@@ -82,16 +90,27 @@ async function fetchTextResilient(url: string): Promise<string> {
         if (err instanceof Error && err.message.startsWith('Servidor retornou status')) {
           throw err;
         }
-        // Fallback to standard fetch below
       }
     }
   }
 
+  // 3. Browser fetch (web admin preview)
   const response = await fetch(url, { method: 'GET' });
   if (!response.ok) {
     throw new Error(`Servidor retornou status ${response.status}.`);
   }
   return response.text();
+}
+
+function buildFallbackM3uUrls(originalUrl: string): string[] {
+  const candidates = [originalUrl];
+  if (/type=m3u_plus/i.test(originalUrl)) {
+    const asTs = originalUrl.replace(/output=m3u8/i, 'output=ts');
+    if (asTs !== originalUrl) candidates.push(asTs);
+    const asBasic = originalUrl.replace(/type=m3u_plus/i, 'type=m3u').replace(/&output=[^&]+/i, '');
+    if (asBasic !== originalUrl) candidates.push(asBasic);
+  }
+  return candidates;
 }
 
 export async function fetchAuthorizedM3u(url: string): Promise<PlaylistItem[]> {
@@ -100,21 +119,40 @@ export async function fetchAuthorizedM3u(url: string): Promise<PlaylistItem[]> {
   }
 
   const trimmed = url.trim();
-  const text = await fetchTextResilient(trimmed);
-  if (text.trim().startsWith('#EXT-X-STREAM-INF') || text.trim().startsWith('#EXT-X-TARGETDURATION')) {
-    return [
-      {
-        id: `single_${Date.now().toString(36)}`,
-        name: 'Transmissão HLS direta',
-        url: trimmed,
-        group: 'Direto',
-      },
-    ];
+  const candidates = buildFallbackM3uUrls(trimmed);
+  let lastError: Error | null = null;
+
+  for (const candidate of candidates) {
+    try {
+      const text = await fetchTextResilient(candidate);
+      const clean = text.trim();
+      if (clean.startsWith('#EXT-X-STREAM-INF') || clean.startsWith('#EXT-X-TARGETDURATION')) {
+        return [
+          {
+            id: `single_${Date.now().toString(36)}`,
+            name: 'Transmissão HLS direta',
+            url: candidate,
+            group: 'Direto',
+          },
+        ];
+      }
+
+      const parsed = parseM3uText(text);
+      if (parsed.length > 0) {
+        return parsed;
+      }
+
+      lastError = new Error(
+        'O servidor respondeu, mas nenhum canal válido foi encontrado. Confira usuário, senha e formato da lista.',
+      );
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error('Erro ao carregar playlist.');
+      // Only stop early on auth errors (401/403)
+      if (/status (401|403)\b/i.test(lastError.message)) {
+        throw lastError;
+      }
+    }
   }
 
-  const parsed = parseM3uText(text);
-  if (parsed.length === 0) {
-    throw new Error('Nenhum fluxo válido encontrado. Verifique se o link aponta para um arquivo M3U/M3U8.');
-  }
-  return parsed;
+  throw lastError ?? new Error('Nenhum fluxo válido encontrado. Verifique se o link aponta para uma lista M3U.');
 }

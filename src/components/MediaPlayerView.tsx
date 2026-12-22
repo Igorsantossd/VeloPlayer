@@ -34,11 +34,13 @@ interface MediaPlayerViewProps {
   deviceIdentity?: DeviceIdentity;
   initialPlaylistUrl?: string | null;
   onConsumeInitialUrl?: () => void;
+  reloadTrigger?: number;
   guestMode?: boolean;
   kioskMode?: boolean;
 }
 
 const FAVORITES_STORAGE_KEY = 'veloplayer_fav_urls_v1';
+const INITIAL_VISIBLE_ITEMS = 150;
 
 type ImportTab = 'url' | 'file' | 'manual';
 
@@ -48,6 +50,7 @@ export function MediaPlayerView({
   deviceIdentity,
   initialPlaylistUrl,
   onConsumeInitialUrl,
+  reloadTrigger = 0,
   guestMode = false,
   kioskMode = false,
 }: MediaPlayerViewProps) {
@@ -93,7 +96,12 @@ export function MediaPlayerView({
   const [nativeAutoOpen, setNativeAutoOpen] = useState(true);
   const [nativeLaunching, setNativeLaunching] = useState(false);
   const [nativeError, setNativeError] = useState('');
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ITEMS);
   const lastAutoLaunchRef = useRef<string | null>(null);
+  const lastKioskLoadKeyRef = useRef<string | null>(null);
+  const lastAttemptRef = useRef<{ url: string; label?: string } | null>(null);
+
+  const primarySavedPlaylist = savedPlaylists[0];
 
   const activeItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? null,
@@ -132,31 +140,67 @@ export function MediaPlayerView({
   }, [favorites]);
 
   const loadFromUrl = async (targetUrl: string, label?: string) => {
+    lastAttemptRef.current = { url: targetUrl, label };
     setImportError('');
     setImportLoading(true);
     try {
       const parsed = await fetchAuthorizedM3u(targetUrl);
+      if (parsed.length === 0) {
+        throw new Error('O servidor respondeu, mas nenhum canal válido foi encontrado.');
+      }
+      let fallbackHost = '';
+      try {
+        fallbackHost = new URL(targetUrl).hostname;
+      } catch {
+        fallbackHost = 'Lista';
+      }
       setItems(parsed);
-      setSourceLabel(label || new URL(targetUrl).hostname);
+      setSourceLabel(label || fallbackHost);
       setSelectedGroup('Todos');
-      setSelectedId(parsed[0]?.id ?? null);
+      setSearch('');
+      setVisibleCount(INITIAL_VISIBLE_ITEMS);
+      lastAutoLaunchRef.current = null;
+      // In APK kioskMode, don't auto-open ExoPlayer on channel #1 before the user taps a channel
+      setSelectedId(kioskMode ? null : (parsed[0]?.id ?? null));
       setIsImportOpen(false);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao carregar playlist.';
       const isHttpsMixed =
         window.location.protocol === 'https:' && /^http:\/\//i.test(targetUrl.trim());
       setImportError(
-        isHttpsMixed
+        isHttpsMixed && !nativePlayerAvailable
           ? 'Link HTTP bloqueado pelo navegador em página HTTPS (Mixed Content). Use o APK atualizado ou importe o arquivo .m3u local.'
           : msg.includes('Failed to fetch')
-            ? 'O servidor da lista bloqueou a leitura direta (CORS). Baixe o arquivo .m3u e importe pela aba "Arquivo local".'
+            ? 'O servidor da lista bloqueou a leitura direta (CORS) ou está inacessível. Verifique o DNS/credenciais ou use o APK atualizado.'
             : msg,
       );
-      setIsImportOpen(true);
+      if (!kioskMode) {
+        setIsImportOpen(true);
+      }
     } finally {
       setImportLoading(false);
     }
   };
+
+  const handleRetryLoad = () => {
+    const target =
+      lastAttemptRef.current ??
+      (primarySavedPlaylist?.url
+        ? { url: primarySavedPlaylist.url, label: primarySavedPlaylist.name }
+        : null);
+    if (!target?.url) return;
+    void loadFromUrl(target.url, target.label);
+  };
+
+  useEffect(() => {
+    if (!kioskMode) return;
+    const targetUrl = primarySavedPlaylist?.url?.trim();
+    if (!targetUrl) return;
+    const loadKey = `${targetUrl}|${reloadTrigger}`;
+    if (lastKioskLoadKeyRef.current === loadKey) return;
+    lastKioskLoadKeyRef.current = loadKey;
+    void loadFromUrl(targetUrl, primarySavedPlaylist?.name || 'Lista liberada');
+  }, [kioskMode, primarySavedPlaylist?.url, primarySavedPlaylist?.name, reloadTrigger]);
 
   useEffect(() => {
     if (initialPlaylistUrl) {
@@ -305,6 +349,15 @@ export function MediaPlayerView({
       return item.name.toLowerCase().includes(q) || (item.group || '').toLowerCase().includes(q);
     });
   }, [items, search, selectedGroup, favorites]);
+
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_ITEMS);
+  }, [search, selectedGroup]);
+
+  const displayedItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount],
+  );
 
   const handleFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -626,42 +679,111 @@ export function MediaPlayerView({
                       size="lg"
                     />
                   </div>
-                  <div>
-                    <h2 className="font-display text-xl font-semibold text-white">
-                      Nenhuma lista carregada
-                    </h2>
-                    <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
-                      Importe um arquivo .m3u local, informe a URL de uma playlist autorizada ou
-                      adicione um stream direto.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImportTab('file');
-                        setImportError('');
-                        setIsImportOpen(true);
-                      }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer"
-                      style={{ backgroundColor: accent.primary }}
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      Importar arquivo .m3u
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImportTab('url');
-                        setImportError('');
-                        setIsImportOpen(true);
-                      }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-lg cursor-pointer"
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      Informar URL
-                    </button>
-                  </div>
+                  {importLoading ? (
+                    <div className="space-y-2">
+                      <div className="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                        <RefreshCw className="w-4 h-4 animate-spin" style={{ color: accent.text }} />
+                        Baixando lista do servidor...
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        Aguarde enquanto os canais da sua lista são carregados.
+                      </p>
+                    </div>
+                  ) : kioskMode && importError ? (
+                    <div className="space-y-3">
+                      <div className="flex justify-center">
+                        <AlertCircle className="w-8 h-8 text-rose-400" />
+                      </div>
+                      <div>
+                        <h2 className="font-display text-lg font-semibold text-white">
+                          Não foi possível carregar a lista
+                        </h2>
+                        <p className="text-xs text-rose-300 mt-1.5 leading-relaxed" role="alert">
+                          {importError}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleRetryLoad}
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer"
+                          style={{ backgroundColor: accent.primary }}
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Tentar novamente
+                        </button>
+                      </div>
+                    </div>
+                  ) : kioskMode && items.length > 0 ? (
+                    <div>
+                      <h2 className="font-display text-xl font-semibold text-white tabular-nums">
+                        {items.length} {items.length === 1 ? 'item carregado' : 'itens carregados'}
+                      </h2>
+                      <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
+                        Toque em um canal na lista ao lado para abrir no{' '}
+                        {nativePlayerAvailable ? 'player nativo' : 'reprodutor'}.
+                      </p>
+                    </div>
+                  ) : kioskMode ? (
+                    <div className="space-y-3">
+                      <div>
+                        <h2 className="font-display text-xl font-semibold text-white">
+                          Lista pronta para carregar
+                        </h2>
+                        <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
+                          Toque abaixo para baixar os canais liberados pelo painel.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRetryLoad}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer"
+                        style={{ backgroundColor: accent.primary }}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Carregar lista
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <h2 className="font-display text-xl font-semibold text-white">
+                          Nenhuma lista carregada
+                        </h2>
+                        <p className="text-sm text-slate-300 mt-1.5 leading-relaxed">
+                          Importe um arquivo .m3u local, informe a URL de uma playlist autorizada ou
+                          adicione um stream direto.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportTab('file');
+                            setImportError('');
+                            setIsImportOpen(true);
+                          }}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg cursor-pointer"
+                          style={{ backgroundColor: accent.primary }}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          Importar arquivo .m3u
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportTab('url');
+                            setImportError('');
+                            setIsImportOpen(true);
+                          }}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-lg cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          Informar URL
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -699,14 +821,30 @@ export function MediaPlayerView({
                   Playlist em reprodução
                 </h2>
                 <p className="text-xs text-slate-400 truncate mt-0.5 tabular-nums">
-                  {items.length > 0
-                    ? `${items.length} ${items.length === 1 ? 'fluxo' : 'fluxos'} · ${sourceLabel}`
-                    : 'Player vazio'}
+                  {importLoading
+                    ? 'Baixando canais...'
+                    : items.length > 0
+                      ? `${items.length} ${items.length === 1 ? 'fluxo' : 'fluxos'} · ${sourceLabel}`
+                      : kioskMode && importError
+                        ? 'Falha ao carregar lista'
+                        : 'Player vazio'}
                 </p>
               </div>
-              {guestMode && (
+              {kioskMode && primarySavedPlaylist?.url ? (
+                <button
+                  type="button"
+                  onClick={handleRetryLoad}
+                  disabled={importLoading}
+                  title="Recarregar lista"
+                  aria-label="Recarregar lista"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg disabled:opacity-60 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${importLoading ? 'animate-spin' : ''}`} />
+                  Recarregar
+                </button>
+              ) : guestMode ? (
                 <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">Modo local</span>
-              )}
+              ) : null}
             </div>
 
             <div className="relative">
@@ -745,58 +883,89 @@ export function MediaPlayerView({
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-[#232A3B]/70">
-            {filteredItems.length > 0 ? (
-              filteredItems.map((item) => {
-                const isSelected = item.id === selectedId;
-                const isFav = favorites.includes(item.url);
-                return (
-                  <div
-                    key={item.id}
-                    className={`flex items-center gap-3 px-4 py-3 ${
-                      isSelected ? 'bg-white/[0.06]' : 'hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (nativePlayerAvailable && isSelected && nativeAutoOpen) {
-                          void openInNativePlayer(item);
-                          return;
-                        }
-                        setSelectedId(item.id);
-                      }}
-                      className="flex-1 min-w-0 text-left flex items-center gap-3 cursor-pointer"
-                    >
-                      <div
-                        className="w-8 h-8 rounded-md bg-[#0B0E14] border border-[#232A3B] flex items-center justify-center shrink-0 text-xs font-semibold"
-                        style={isSelected ? { borderColor: accent.primary, color: accent.text } : undefined}
-                      >
-                        {item.name.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-slate-100 truncate">{item.name}</p>
-                        <p className="text-xs text-slate-400 truncate">{item.group}</p>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFavorites((prev) =>
-                          prev.includes(item.url)
-                            ? prev.filter((x) => x !== item.url)
-                            : [...prev, item.url],
-                        )
-                      }
-                      aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
-                      className={`p-2 rounded-md shrink-0 cursor-pointer ${
-                        isFav ? 'text-rose-400' : 'text-slate-500 hover:text-slate-200'
+            {displayedItems.length > 0 ? (
+              <>
+                {displayedItems.map((item) => {
+                  const isSelected = item.id === selectedId;
+                  const isFav = favorites.includes(item.url);
+                  return (
+                    <div
+                      key={item.id}
+                      className={`flex items-center gap-3 px-4 py-3 ${
+                        isSelected ? 'bg-white/[0.06]' : 'hover:bg-white/[0.03]'
                       }`}
                     >
-                      <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (nativePlayerAvailable && isSelected && nativeAutoOpen) {
+                            void openInNativePlayer(item);
+                            return;
+                          }
+                          setSelectedId(item.id);
+                        }}
+                        className="flex-1 min-w-0 text-left flex items-center gap-3 cursor-pointer"
+                      >
+                        <div
+                          className="w-8 h-8 rounded-md bg-[#0B0E14] border border-[#232A3B] flex items-center justify-center shrink-0 text-xs font-semibold"
+                          style={isSelected ? { borderColor: accent.primary, color: accent.text } : undefined}
+                        >
+                          {item.name.slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-slate-100 truncate">{item.name}</p>
+                          <p className="text-xs text-slate-400 truncate">{item.group}</p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFavorites((prev) =>
+                            prev.includes(item.url)
+                              ? prev.filter((x) => x !== item.url)
+                              : [...prev, item.url],
+                          )
+                        }
+                        aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
+                        className={`p-2 rounded-md shrink-0 cursor-pointer ${
+                          isFav ? 'text-rose-400' : 'text-slate-500 hover:text-slate-200'
+                        }`}
+                      >
+                        <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+                      </button>
+                    </div>
+                  );
+                })}
+                {filteredItems.length > displayedItems.length && (
+                  <div className="p-3">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + INITIAL_VISIBLE_ITEMS)}
+                      className="w-full py-2.5 text-xs font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer tabular-nums"
+                    >
+                      Mostrar mais ({filteredItems.length - displayedItems.length} restantes)
                     </button>
                   </div>
-                );
-              })
+                )}
+              </>
+            ) : importLoading ? (
+              <div className="p-6 text-center space-y-2">
+                <RefreshCw className="w-5 h-5 animate-spin text-slate-400 mx-auto" />
+                <p className="text-sm text-slate-300">Carregando canais da lista...</p>
+              </div>
+            ) : items.length === 0 && kioskMode && importError ? (
+              <div className="p-6 text-center space-y-3">
+                <p className="text-xs text-rose-300 leading-relaxed">{importError}</p>
+                <button
+                  type="button"
+                  onClick={handleRetryLoad}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer"
+                  style={{ backgroundColor: accent.primary }}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Tentar novamente
+                </button>
+              </div>
             ) : (
               <div className="p-6 text-center space-y-4">
                 <p className="text-sm text-slate-400">

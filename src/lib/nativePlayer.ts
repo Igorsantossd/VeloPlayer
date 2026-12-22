@@ -7,6 +7,7 @@ interface NativePlayerPluginBridge {
     group?: string;
     coverFit?: boolean;
   }): Promise<{ launched: boolean }>;
+  fetchText?(options: { url: string }): Promise<{ status: number; body: string; finalUrl?: string }>;
   isAvailable(): Promise<{ available: boolean; engine?: string }>;
 }
 
@@ -28,6 +29,16 @@ function getBridge(): NativePlayerPluginBridge | null {
 
 export function isNativeExoPlayerAvailable(): boolean {
   return Boolean(getBridge());
+}
+
+export async function fetchTextWithNativeAndroid(url: string): Promise<string | null> {
+  const bridge = getBridge();
+  if (!bridge?.fetchText) return null;
+  if (!isValidHttpUrl(url)) {
+    throw new Error('URL inválida. Use apenas links http:// ou https://.');
+  }
+  const result = await bridge.fetchText({ url: url.trim() });
+  return typeof result?.body === 'string' ? result.body : '';
 }
 
 export async function playWithNativeExoPlayer(options: {

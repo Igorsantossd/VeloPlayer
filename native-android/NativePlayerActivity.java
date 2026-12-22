@@ -379,19 +379,21 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private String mapPlaybackError(PlaybackException error) {
+        Throwable cause = error.getCause();
+        String detail = cause != null && cause.getMessage() != null ? " (" + cause.getMessage() + ")" : "";
         switch (error.errorCode) {
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
-                return "Falha de conexão com o servidor. Verifique sua internet ou se o link está online.";
+                return "Falha de conexão com o servidor. Verifique sua internet ou se o link está online." + detail;
             case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS:
-                return "O servidor recusou o acesso ou o link expirou.";
+                return "O servidor recusou o acesso ou o link expirou." + detail;
             case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED:
             case PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED:
-                return "Formato de transmissão inválido ou não reconhecido pelo ExoPlayer.";
+                return "Formato de transmissão inválido ou não reconhecido pelo ExoPlayer." + detail;
             case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED:
                 return "Este aparelho não conseguiu iniciar o decodificador para este vídeo.";
             default:
-                return "Erro ao abrir o fluxo no player nativo (" + error.getErrorCodeName() + ").";
+                return "Erro ao abrir o fluxo no player nativo (" + error.getErrorCodeName() + ")." + detail;
         }
     }
 
