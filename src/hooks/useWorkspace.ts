@@ -23,6 +23,7 @@ import {
   type AccentKey,
   type ClientDevice,
   type DeviceStatus,
+  type LayoutTheme,
   type PlaylistOutput,
   type SavedPlaylist,
   type ServerProfile,
@@ -49,6 +50,10 @@ export interface BrandingDraft {
   accentColor: AccentKey;
   supportContact: string;
   disclaimerText: string;
+  layoutTheme: LayoutTheme;
+  announcementTitle: string;
+  announcementBody: string;
+  announcementActive: boolean;
 }
 
 export interface ServerDraft {
@@ -108,6 +113,10 @@ function resolveDeviceSyncUrls(
   };
 }
 
+function normalizeLayoutTheme(value?: string): LayoutTheme {
+  return value === 'classic' || value === 'compact' ? value : 'hub';
+}
+
 function buildDeviceConfigPayload(
   ownerId: string,
   branding: Pick<
@@ -123,6 +132,10 @@ function buildDeviceConfigPayload(
     | 'globalListUser'
     | 'globalListPass'
     | 'globalOutput'
+    | 'layoutTheme'
+    | 'announcementTitle'
+    | 'announcementBody'
+    | 'announcementActive'
   >,
   serverDns: string,
   playlistUrl: string,
@@ -143,6 +156,10 @@ function buildDeviceConfigPayload(
     playlistUrl: resolved.playlistUrl,
     status,
     expiresAt,
+    layoutTheme: normalizeLayoutTheme(branding.layoutTheme),
+    announcementTitle: (branding.announcementTitle ?? '').slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
+    announcementBody: (branding.announcementBody ?? '').slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX),
+    announcementActive: Boolean(branding.announcementActive),
     updatedAt: serverTimestamp(),
   };
 }
@@ -302,6 +319,14 @@ export function useWorkspace() {
           accentColor: draft.accentColor,
           supportContact: draft.supportContact.trim().slice(0, SCHEMA_LIMITS.SUPPORT_CONTACT_MAX),
           disclaimerText: draft.disclaimerText.trim().slice(0, SCHEMA_LIMITS.DISCLAIMER_MAX),
+          layoutTheme: normalizeLayoutTheme(draft.layoutTheme),
+          announcementTitle: draft.announcementTitle
+            .trim()
+            .slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
+          announcementBody: draft.announcementBody
+            .trim()
+            .slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX),
+          announcementActive: Boolean(draft.announcementActive),
           updatedAt: serverTimestamp(),
         };
 
@@ -348,6 +373,10 @@ export function useWorkspace() {
           accentColor: payload.accentColor,
           supportContact: payload.supportContact,
           disclaimerText: payload.disclaimerText,
+          layoutTheme: payload.layoutTheme,
+          announcementTitle: payload.announcementTitle,
+          announcementBody: payload.announcementBody,
+          announcementActive: payload.announcementActive,
           createdAt: prev?.createdAt,
           updatedAt: prev?.updatedAt,
         }));
@@ -415,6 +444,16 @@ export function useWorkspace() {
             accentColor: effectiveBranding.accentColor,
             supportContact: effectiveBranding.supportContact,
             disclaimerText: effectiveBranding.disclaimerText,
+            layoutTheme: normalizeLayoutTheme(effectiveBranding.layoutTheme),
+            announcementTitle: (effectiveBranding.announcementTitle ?? '').slice(
+              0,
+              SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX,
+            ),
+            announcementBody: (effectiveBranding.announcementBody ?? '').slice(
+              0,
+              SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX,
+            ),
+            announcementActive: Boolean(effectiveBranding.announcementActive),
             ...globalFields,
             createdAt: serverTimestamp(),
           });

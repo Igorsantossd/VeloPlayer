@@ -1,9 +1,10 @@
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { AccentKey, DeviceConfigRecord, DeviceStatus } from '../types';
+import type { AccentKey, DeviceConfigRecord, DeviceStatus, LayoutTheme } from '../types';
 import { computeDeviceLookupHash, type DeviceIdentity } from './deviceIdentity';
 
 interface FirestoreRestValue {
   stringValue?: string;
+  booleanValue?: boolean;
 }
 
 interface FirestoreRestDoc {
@@ -11,10 +12,16 @@ interface FirestoreRestDoc {
 }
 
 const VALID_ACCENTS: AccentKey[] = ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate'];
+const VALID_LAYOUTS: LayoutTheme[] = ['hub', 'classic', 'compact'];
 
 function str(fields: Record<string, FirestoreRestValue>, key: string, fallback = ''): string {
   const val = fields[key]?.stringValue;
   return typeof val === 'string' ? val : fallback;
+}
+
+function bool(fields: Record<string, FirestoreRestValue>, key: string, fallback = false): boolean {
+  const val = fields[key]?.booleanValue;
+  return typeof val === 'boolean' ? val : fallback;
 }
 
 function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | null {
@@ -22,6 +29,8 @@ function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | 
   if (!f) return null;
   const rawAccent = str(f, 'accentColor', 'amber') as AccentKey;
   const accentColor: AccentKey = VALID_ACCENTS.includes(rawAccent) ? rawAccent : 'amber';
+  const rawLayout = str(f, 'layoutTheme', 'hub') as LayoutTheme;
+  const layoutTheme: LayoutTheme = VALID_LAYOUTS.includes(rawLayout) ? rawLayout : 'hub';
   const rawStatus = str(f, 'status', 'active');
   const status: DeviceStatus = rawStatus === 'suspended' ? 'suspended' : 'active';
 
@@ -38,6 +47,10 @@ function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | 
     playlistUrl: str(f, 'playlistUrl'),
     status,
     expiresAt: str(f, 'expiresAt'),
+    layoutTheme,
+    announcementTitle: str(f, 'announcementTitle'),
+    announcementBody: str(f, 'announcementBody'),
+    announcementActive: bool(f, 'announcementActive', false),
   };
 }
 

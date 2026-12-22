@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BellRing,
   Check,
   Copy,
   LayoutDashboard,
@@ -54,6 +55,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   const [syncError, setSyncError] = useState('');
   const [syncedConfig, setSyncedConfig] = useState<DeviceConfigRecord | null>(null);
   const [playlistSyncTick, setPlaylistSyncTick] = useState(0);
+  const [announcementsTrigger, setAnnouncementsTrigger] = useState(0);
   const [copiedField, setCopiedField] = useState<'mac' | 'key' | 'both' | null>(null);
 
   const branding: WorkspaceBranding = syncedConfig
@@ -66,9 +68,17 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
         accentColor: syncedConfig.accentColor,
         supportContact: syncedConfig.supportContact,
         disclaimerText: syncedConfig.disclaimerText,
+        layoutTheme: syncedConfig.layoutTheme ?? 'hub',
+        announcementTitle: syncedConfig.announcementTitle ?? '',
+        announcementBody: syncedConfig.announcementBody ?? '',
+        announcementActive: Boolean(syncedConfig.announcementActive),
       }
     : { ownerId: 'device', ...DEFAULT_BRANDING };
 
+  const hasActiveAnnouncement = Boolean(
+    branding.announcementActive &&
+      ((branding.announcementTitle ?? '').trim() || (branding.announcementBody ?? '').trim()),
+  );
   const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
 
   useEffect(() => {
@@ -116,14 +126,15 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [syncWithPanel]);
 
-  // Auto-poll every 15s while waiting for activation so the client gets the list automatically
+  // Auto-poll every 15s while waiting for activation, and every 60s when unlocked
+  // so layout theme, branding, announcements, DNS, and suspension sync automatically.
   useEffect(() => {
-    if (isActiveAndUnlocked && syncedConfig?.playlistUrl) return;
+    const intervalMs = isActiveAndUnlocked && syncedConfig?.playlistUrl ? 60000 : 15000;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void syncWithPanel();
+        void syncWithPanel(false);
       }
-    }, 15000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [isActiveAndUnlocked, syncedConfig?.playlistUrl, syncWithPanel]);
 
@@ -306,6 +317,21 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setAnnouncementsTrigger((n) => n + 1)}
+              title="Avisos e comunicados"
+              aria-label="Avisos e comunicados"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              style={hasActiveAnnouncement ? { borderColor: accent.border } : undefined}
+            >
+              <BellRing
+                className="w-4 h-4 shrink-0"
+                style={hasActiveAnnouncement ? { color: accent.text } : undefined}
+              />
+              <span className="hidden sm:inline">Avisos</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() =>
                 void handleCopy(
                   `MAC: ${deviceIdentity.macAddress}\nChave: ${deviceIdentity.deviceKey}`,
@@ -330,8 +356,8 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
               type="button"
               onClick={() => void syncWithPanel(true)}
               disabled={syncState === 'syncing'}
-              title="Atualizar lista e status"
-              aria-label="Atualizar lista e status"
+              title="Atualizar lista, layout e avisos"
+              aria-label="Atualizar lista, layout e avisos"
               className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-300 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg disabled:opacity-60 cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
@@ -355,6 +381,9 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             ]}
             deviceIdentity={deviceIdentity}
             reloadTrigger={playlistSyncTick}
+            expiresAt={syncedConfig.expiresAt}
+            onRefreshPanel={() => void syncWithPanel(true)}
+            announcementsOpenTrigger={announcementsTrigger}
             kioskMode
           />
         ) : (

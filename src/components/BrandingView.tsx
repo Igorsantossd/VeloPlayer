@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Check, RotateCcw } from 'lucide-react';
+import { BellRing, Check, Grid2x2, LayoutGrid, List, RotateCcw } from 'lucide-react';
 import {
   ACCENT_PRESETS,
   DEFAULT_BRANDING,
+  LAYOUT_THEME_OPTIONS,
   SCHEMA_LIMITS,
   type AccentKey,
+  type LayoutTheme,
   type WorkspaceBranding,
 } from '../types';
 import type { BrandingDraft } from '../hooks/useWorkspace';
@@ -16,8 +18,8 @@ interface BrandingViewProps {
   onSave: (draft: BrandingDraft) => Promise<void>;
 }
 
-export function BrandingView({ branding, onSave }: BrandingViewProps) {
-  const [draft, setDraft] = useState<BrandingDraft>({
+function buildDraft(branding: WorkspaceBranding): BrandingDraft {
+  return {
     appName: branding.appName,
     tagline: branding.tagline,
     logoUrl: branding.logoUrl,
@@ -25,22 +27,28 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
     accentColor: branding.accentColor,
     supportContact: branding.supportContact,
     disclaimerText: branding.disclaimerText,
-  });
+    layoutTheme: branding.layoutTheme ?? 'hub',
+    announcementTitle: branding.announcementTitle ?? '',
+    announcementBody: branding.announcementBody ?? '',
+    announcementActive: Boolean(branding.announcementActive),
+  };
+}
+
+function LayoutIcon({ theme }: { theme: LayoutTheme }) {
+  if (theme === 'classic') return <LayoutGrid className="w-4 h-4 shrink-0" />;
+  if (theme === 'compact') return <List className="w-4 h-4 shrink-0" />;
+  return <Grid2x2 className="w-4 h-4 shrink-0" />;
+}
+
+export function BrandingView({ branding, onSave }: BrandingViewProps) {
+  const [draft, setDraft] = useState<BrandingDraft>(() => buildDraft(branding));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
 
   useEffect(() => {
-    setDraft({
-      appName: branding.appName,
-      tagline: branding.tagline,
-      logoUrl: branding.logoUrl,
-      backdropUrl: branding.backdropUrl,
-      accentColor: branding.accentColor,
-      supportContact: branding.supportContact,
-      disclaimerText: branding.disclaimerText,
-    });
+    setDraft(buildDraft(branding));
   }, [branding]);
 
   useEffect(() => {
@@ -57,7 +65,7 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
     try {
       await onSave(draft);
       setSavedNotice(true);
-      setTimeout(() => setSavedNotice(false), 3000);
+      setTimeout(() => setSavedNotice(false), 3500);
     } catch (err) {
       setError(
         err instanceof Error && !err.message.startsWith('{')
@@ -72,132 +80,259 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
   const canShowBackdropImg = Boolean(
     draft.backdropUrl && isValidHttpUrl(draft.backdropUrl) && !previewFailed,
   );
+  const hasAnnouncementText = Boolean(
+    draft.announcementTitle.trim() || draft.announcementBody.trim(),
+  );
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-          Marca (White-Label)
+          Marca, Layout e Avisos
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          Personalize o nome, logotipo, fundo, cores e contato enviados automaticamente aos APKs
-          vinculados.
+          Personalize identidade visual, layout inicial e avisos enviados automaticamente para todos
+          os APKs, celulares e TV Boxes vinculados.
         </p>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={handleSubmit}
-          className="xl:col-span-7 bg-[#121620] border border-[#232A3B] rounded-xl p-6 space-y-5"
+          className="xl:col-span-7 bg-[#121620] border border-[#232A3B] rounded-xl p-5 sm:p-6 space-y-6"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="brand-name" className="block text-xs font-medium text-slate-300 mb-1">
-                Nome do aplicativo
-              </label>
-              <input
-                id="brand-name"
-                type="text"
-                required
-                maxLength={SCHEMA_LIMITS.APP_NAME_MAX}
-                value={draft.appName}
-                onChange={(e) => setDraft({ ...draft, appName: e.target.value })}
-                className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
-              />
+          {/* Identity fields */}
+          <div className="space-y-4">
+            <h2 className="font-display text-sm font-semibold text-white">Identidade visual</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="brand-name" className="block text-xs font-medium text-slate-300 mb-1">
+                  Nome do aplicativo
+                </label>
+                <input
+                  id="brand-name"
+                  type="text"
+                  required
+                  maxLength={SCHEMA_LIMITS.APP_NAME_MAX}
+                  value={draft.appName}
+                  onChange={(e) => setDraft({ ...draft, appName: e.target.value })}
+                  className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="brand-support" className="block text-xs font-medium text-slate-300 mb-1">
+                  Contato de suporte
+                </label>
+                <input
+                  id="brand-support"
+                  type="text"
+                  maxLength={SCHEMA_LIMITS.SUPPORT_CONTACT_MAX}
+                  value={draft.supportContact}
+                  onChange={(e) => setDraft({ ...draft, supportContact: e.target.value })}
+                  placeholder="WhatsApp, e-mail ou site"
+                  className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
             </div>
 
             <div>
-              <label htmlFor="brand-support" className="block text-xs font-medium text-slate-300 mb-1">
-                Contato de suporte
+              <label htmlFor="brand-tagline" className="block text-xs font-medium text-slate-300 mb-1">
+                Subtítulo exibido no player
               </label>
               <input
-                id="brand-support"
+                id="brand-tagline"
                 type="text"
-                maxLength={SCHEMA_LIMITS.SUPPORT_CONTACT_MAX}
-                value={draft.supportContact}
-                onChange={(e) => setDraft({ ...draft, supportContact: e.target.value })}
-                placeholder="WhatsApp, e-mail ou site"
-                className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                maxLength={SCHEMA_LIMITS.TAGLINE_MAX}
+                value={draft.tagline}
+                onChange={(e) => setDraft({ ...draft, tagline: e.target.value })}
+                className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
               />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="brand-logo" className="block text-xs font-medium text-slate-300 mb-1">
+                  URL do logotipo (https://)
+                </label>
+                <input
+                  id="brand-logo"
+                  type="url"
+                  maxLength={SCHEMA_LIMITS.LOGO_URL_MAX}
+                  value={draft.logoUrl}
+                  onChange={(e) => setDraft({ ...draft, logoUrl: e.target.value })}
+                  placeholder="https://sua-marca.exemplo/logo.png"
+                  className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="brand-bg" className="block text-xs font-medium text-slate-300 mb-1">
+                  URL da imagem de fundo (https://)
+                </label>
+                <input
+                  id="brand-bg"
+                  type="url"
+                  maxLength={SCHEMA_LIMITS.BACKDROP_URL_MAX}
+                  value={draft.backdropUrl}
+                  onChange={(e) => setDraft({ ...draft, backdropUrl: e.target.value })}
+                  placeholder="https://sua-marca.exemplo/fundo.jpg"
+                  className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium text-slate-300 mb-2">Cor de destaque</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                {(Object.keys(ACCENT_PRESETS) as AccentKey[]).map((key) => {
+                  const preset = ACCENT_PRESETS[key];
+                  const selected = draft.accentColor === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setDraft({ ...draft, accentColor: key })}
+                      className={`min-h-[44px] px-2 py-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1.5 cursor-pointer transition-colors ${
+                        selected
+                          ? 'border-white/75 bg-[#1A202E] text-white'
+                          : 'border-[#232A3B] bg-[#0B0E14] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <span
+                        className="w-5 h-5 rounded-full"
+                        style={{ backgroundColor: preset.primary }}
+                        aria-hidden="true"
+                      />
+                      <span>{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          <div>
-            <label htmlFor="brand-tagline" className="block text-xs font-medium text-slate-300 mb-1">
-              Subtítulo exibido no player
-            </label>
-            <input
-              id="brand-tagline"
-              type="text"
-              maxLength={SCHEMA_LIMITS.TAGLINE_MAX}
-              value={draft.tagline}
-              onChange={(e) => setDraft({ ...draft, tagline: e.target.value })}
-              className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
-            />
-          </div>
+          {/* Automatic Layout Theme Selector */}
+          <div className="space-y-3 pt-5 border-t border-[#232A3B]">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-white">
+                Layout automático do player
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Escolha como o app abre nos celulares, TV Boxes e Android TVs. Ao salvar, todos os
+                aparelhos ativos atualizam automaticamente.
+              </p>
+            </div>
 
-          <div>
-            <label htmlFor="brand-logo" className="block text-xs font-medium text-slate-300 mb-1">
-              URL do logotipo (opcional, https://)
-            </label>
-            <input
-              id="brand-logo"
-              type="url"
-              maxLength={SCHEMA_LIMITS.LOGO_URL_MAX}
-              value={draft.logoUrl}
-              onChange={(e) => setDraft({ ...draft, logoUrl: e.target.value })}
-              placeholder="https://sua-marca.exemplo/logo.png"
-              className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="brand-bg" className="block text-xs font-medium text-slate-300 mb-1">
-              URL da imagem de fundo (opcional, https://)
-            </label>
-            <input
-              id="brand-bg"
-              type="url"
-              maxLength={SCHEMA_LIMITS.BACKDROP_URL_MAX}
-              value={draft.backdropUrl}
-              onChange={(e) => setDraft({ ...draft, backdropUrl: e.target.value })}
-              placeholder="https://sua-marca.exemplo/fundo.jpg"
-              className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <p className="text-xs font-medium text-slate-300 mb-2">Cor de destaque</p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
-              {(Object.keys(ACCENT_PRESETS) as AccentKey[]).map((key) => {
-                const preset = ACCENT_PRESETS[key];
-                const selected = draft.accentColor === key;
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {LAYOUT_THEME_OPTIONS.map((opt) => {
+                const selected = draft.layoutTheme === opt.key;
                 return (
                   <button
-                    key={key}
+                    key={opt.key}
                     type="button"
-                    onClick={() => setDraft({ ...draft, accentColor: key })}
-                    className={`px-2 py-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1.5 cursor-pointer ${
+                    onClick={() => setDraft({ ...draft, layoutTheme: opt.key })}
+                    className={`p-3.5 rounded-xl border text-left flex flex-col gap-2 cursor-pointer transition-colors ${
                       selected
-                        ? 'border-white/70 bg-[#1A202E] text-white'
-                        : 'border-[#232A3B] bg-[#0B0E14] text-slate-400 hover:text-slate-200'
+                        ? 'bg-[#1A202E] text-white'
+                        : 'border-[#232A3B] bg-[#0B0E14] text-slate-300 hover:border-slate-500'
                     }`}
+                    style={selected ? { borderColor: accent.primary } : undefined}
                   >
-                    <span
-                      className="w-5 h-5 rounded-full"
-                      style={{ backgroundColor: preset.primary }}
-                      aria-hidden="true"
-                    />
-                    <span>{preset.label}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg"
+                        style={{
+                          backgroundColor: selected ? accent.primary : 'rgba(255,255,255,0.05)',
+                          color: selected ? '#FFFFFF' : '#94A3B8',
+                        }}
+                      >
+                        <LayoutIcon theme={opt.key} />
+                      </span>
+                      {selected && (
+                        <Check className="w-4 h-4 shrink-0" style={{ color: accent.text }} />
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-white">{opt.label}</p>
+                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                        {opt.description}
+                      </p>
+                    </div>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div>
+          {/* Announcements Section */}
+          <div className="space-y-3.5 pt-5 border-t border-[#232A3B]">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-white flex items-center gap-2">
+                  <BellRing className="w-4 h-4" style={{ color: accent.text }} />
+                  Tela de avisos dos clientes
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Envie comunicados de manutenção, vencimento ou novidades direto para o app dos
+                  clientes.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-200 cursor-pointer min-h-[36px] shrink-0">
+                <input
+                  type="checkbox"
+                  checked={draft.announcementActive}
+                  onChange={(e) => setDraft({ ...draft, announcementActive: e.target.checked })}
+                  className="w-4 h-4 rounded border-slate-600 bg-[#0B0E14] accent-amber-500"
+                />
+                Exibir aviso ativo
+              </label>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="announcement-title" className="text-xs font-medium text-slate-300">
+                  Título do aviso
+                </label>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {draft.announcementTitle.length}/{SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX}
+                </span>
+              </div>
+              <input
+                id="announcement-title"
+                type="text"
+                maxLength={SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX}
+                value={draft.announcementTitle}
+                onChange={(e) => setDraft({ ...draft, announcementTitle: e.target.value })}
+                placeholder="Ex.: Atualização de servidor programada"
+                className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="announcement-body" className="text-xs font-medium text-slate-300">
+                  Mensagem completa
+                </label>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {draft.announcementBody.length}/{SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX}
+                </span>
+              </div>
+              <textarea
+                id="announcement-body"
+                rows={3}
+                maxLength={SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX}
+                value={draft.announcementBody}
+                onChange={(e) => setDraft({ ...draft, announcementBody: e.target.value })}
+                placeholder="Digite o aviso que aparecerá ao abrir a tela de Avisos no APK..."
+                className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none resize-none"
+              />
+            </div>
+          </div>
+
+          <div className="pt-5 border-t border-[#232A3B]">
             <label htmlFor="brand-disclaimer" className="block text-xs font-medium text-slate-300 mb-1">
-              Aviso exibido abaixo do player
+              Aviso legal exibido no rodapé do player
             </label>
             <textarea
               id="brand-disclaimer"
@@ -215,14 +350,26 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
             </p>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#232A3B]">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#232A3B]">
             <button
               type="button"
               onClick={() => {
-                setDraft({ ...DEFAULT_BRANDING });
+                setDraft({
+                  appName: DEFAULT_BRANDING.appName,
+                  tagline: DEFAULT_BRANDING.tagline,
+                  logoUrl: DEFAULT_BRANDING.logoUrl,
+                  backdropUrl: DEFAULT_BRANDING.backdropUrl,
+                  accentColor: DEFAULT_BRANDING.accentColor,
+                  supportContact: DEFAULT_BRANDING.supportContact,
+                  disclaimerText: DEFAULT_BRANDING.disclaimerText,
+                  layoutTheme: DEFAULT_BRANDING.layoutTheme ?? 'hub',
+                  announcementTitle: DEFAULT_BRANDING.announcementTitle ?? '',
+                  announcementBody: DEFAULT_BRANDING.announcementBody ?? '',
+                  announcementActive: Boolean(DEFAULT_BRANDING.announcementActive),
+                });
                 setError('');
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Restaurar padrão
@@ -232,13 +379,13 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
               {savedNotice && (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
                   <Check className="w-3.5 h-3.5" />
-                  Marca sincronizada
+                  Sincronizado com os APKs
                 </span>
               )}
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer"
+                className="min-h-[44px] px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer"
                 style={{ backgroundColor: accent.primary }}
               >
                 {saving ? 'Salvando...' : 'Salvar e sincronizar'}
@@ -247,12 +394,19 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
           </div>
         </form>
 
-        <div className="xl:col-span-5 space-y-3">
-          <p className="text-xs font-medium text-slate-400">Prévia ao vivo do player</p>
+        {/* Live preview */}
+        <div className="xl:col-span-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-400">Prévia ao vivo do APK</p>
+            <span className="text-xs font-medium text-slate-300">
+              {LAYOUT_THEME_OPTIONS.find((o) => o.key === draft.layoutTheme)?.label}
+            </span>
+          </div>
+
           <div
-            className="relative aspect-video rounded-xl overflow-hidden border border-[#232A3B] flex flex-col justify-between p-5"
+            className="relative aspect-video rounded-xl overflow-hidden border border-[#232A3B] flex flex-col justify-between p-4"
             style={{
-              background: `radial-gradient(circle at 25% 25%, ${accent.soft}, transparent 60%), #07090D`,
+              background: `radial-gradient(circle at 20% 20%, ${accent.soft}, transparent 60%), #07090D`,
             }}
           >
             {canShowBackdropImg && (
@@ -261,38 +415,94 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
                 alt="Prévia do plano de fundo selecionado"
                 referrerPolicy="no-referrer"
                 onError={() => setPreviewFailed(true)}
-                className="absolute inset-0 w-full h-full object-cover opacity-50"
+                className="absolute inset-0 w-full h-full object-cover opacity-45"
               />
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/95 via-[#07090D]/55 to-[#07090D]/35" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/95 via-[#07090D]/60 to-[#07090D]/40" />
 
-            <div className="relative z-10 flex items-center gap-2.5">
-              <BrandLogo
-                logoUrl={draft.logoUrl}
-                appName={draft.appName || 'VeloPlayer'}
-                accentPrimary={accent.primary}
-                size="sm"
-              />
-              <span className="font-display text-sm font-bold text-white truncate">
-                {draft.appName || 'VeloPlayer'}
-              </span>
+            {/* Top bar preview */}
+            <div className="relative z-10 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <BrandLogo
+                  logoUrl={draft.logoUrl}
+                  appName={draft.appName || 'VeloPlayer'}
+                  accentPrimary={accent.primary}
+                  size="sm"
+                />
+                <span className="font-display text-xs sm:text-sm font-bold text-white truncate">
+                  {draft.appName || 'VeloPlayer'}
+                </span>
+              </div>
+              <span className="font-mono text-[11px] text-slate-200 tabular-nums">19:45</span>
             </div>
 
-            <div className="relative z-10 space-y-2.5">
-              <p className="text-xs text-slate-200 line-clamp-2">
-                {draft.tagline || 'Subtítulo do reprodutor.'}
-              </p>
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className="inline-block px-3 py-1.5 rounded-md text-xs font-semibold text-white"
-                  style={{ backgroundColor: accent.primary }}
-                >
-                  Carregar lista
+            {/* Active announcement banner preview */}
+            {draft.announcementActive && hasAnnouncementText && (
+              <div
+                className="relative z-10 px-2.5 py-1.5 rounded-lg border bg-[#0B0E14]/90 flex items-center gap-2 text-[11px] text-slate-100"
+                style={{ borderColor: accent.border }}
+              >
+                <BellRing className="w-3.5 h-3.5 shrink-0" style={{ color: accent.text }} />
+                <span className="truncate font-medium">
+                  {draft.announcementTitle.trim() || draft.announcementBody.trim()}
                 </span>
-                {draft.supportContact && (
-                  <span className="text-xs text-slate-300 truncate">{draft.supportContact}</span>
-                )}
               </div>
+            )}
+
+            {/* Layout mini wireframe */}
+            {draft.layoutTheme === 'hub' ? (
+              <div className="relative z-10 grid grid-cols-3 gap-2">
+                {['Ao vivo', 'Filmes', 'Séries', 'Favoritos', 'Avisos', 'Atualizar'].map((tile, i) => (
+                  <div
+                    key={tile}
+                    className="rounded-lg border border-white/10 bg-[#121620]/85 px-2 py-2.5 flex flex-col justify-between"
+                    style={i === 0 ? { borderColor: accent.primary } : undefined}
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm"
+                      style={{ backgroundColor: i === 0 ? accent.primary : 'rgba(148,163,184,0.35)' }}
+                    />
+                    <span className="text-[10px] font-semibold text-white mt-2 truncate">{tile}</span>
+                  </div>
+                ))}
+              </div>
+            ) : draft.layoutTheme === 'compact' ? (
+              <div className="relative z-10 flex gap-2 flex-1 min-h-0 my-2">
+                <div className="w-1/4 rounded-lg bg-[#121620]/85 border border-white/10 p-1.5 space-y-1">
+                  <div className="h-2.5 rounded bg-white/15" />
+                  <div className="h-2 rounded bg-white/5" />
+                  <div className="h-2 rounded bg-white/5" />
+                </div>
+                <div className="flex-1 rounded-lg bg-[#121620]/85 border border-white/10 p-1.5 space-y-1.5">
+                  <div className="h-4 rounded bg-white/10 border" style={{ borderColor: accent.primary }} />
+                  <div className="h-4 rounded bg-white/5" />
+                  <div className="h-4 rounded bg-white/5" />
+                </div>
+              </div>
+            ) : (
+              <div className="relative z-10 flex gap-2 flex-1 min-h-0 my-2">
+                <div className="w-1/4 rounded-lg bg-[#121620]/85 border border-white/10 p-1.5 space-y-1">
+                  <div className="h-2.5 rounded bg-white/15" />
+                  <div className="h-2 rounded bg-white/5" />
+                  <div className="h-2 rounded bg-white/5" />
+                </div>
+                <div className="flex-1 grid grid-cols-3 gap-1.5">
+                  {[0, 1, 2, 3, 4, 5].map((idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-md bg-[#121620]/90 border border-white/10"
+                      style={idx === 0 ? { borderColor: accent.primary } : undefined}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="relative z-10 flex items-center justify-between gap-2 text-[10px] text-slate-300">
+              <span className="truncate">{draft.tagline || 'Subtítulo do reprodutor.'}</span>
+              {draft.supportContact && (
+                <span className="shrink-0 truncate max-w-[45%]">{draft.supportContact}</span>
+              )}
             </div>
           </div>
 
@@ -302,3 +512,4 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
     </div>
   );
 }
+

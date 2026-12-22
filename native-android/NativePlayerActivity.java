@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -95,6 +96,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     private LinearLayout errorOverlay;
     private TextView errorMessageView;
     private Button resizeButton;
+    private Button retryButton;
 
     private String streamUrl = "";
     private String streamTitle = "Reprodução";
@@ -298,15 +300,15 @@ public class NativePlayerActivity extends AppCompatActivity {
         errorActions.setOrientation(LinearLayout.HORIZONTAL);
         errorActions.setGravity(Gravity.CENTER);
 
-        Button retryBtn = makeActionButton("Tentar novamente", Color.rgb(217, 119, 6));
-        retryBtn.setOnClickListener(v -> restartFromFirstAttempt());
+        retryButton = makeActionButton("Tentar novamente", Color.rgb(217, 119, 6));
+        retryButton.setOnClickListener(v -> restartFromFirstAttempt());
         LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
         retryParams.setMarginEnd(dp(12));
-        retryBtn.setLayoutParams(retryParams);
-        errorActions.addView(retryBtn);
+        retryButton.setLayoutParams(retryParams);
+        errorActions.addView(retryButton);
 
         Button exitBtn = makeActionButton("Voltar", Color.rgb(30, 38, 55));
         exitBtn.setOnClickListener(v -> finish());
@@ -743,6 +745,31 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (topBar != null) {
             topBar.setVisibility(View.VISIBLE);
         }
+        if (retryButton != null) {
+            retryButton.requestFocus();
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            finish();
+            return true;
+        }
+        if (errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE) {
+            return super.onKeyDown(keyCode, event);
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_MENU
+                || keyCode == KeyEvent.KEYCODE_DPAD_UP
+                || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (playerView != null && !playerView.isControllerFullyVisible()) {
+                playerView.showController();
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     private void hideError() {

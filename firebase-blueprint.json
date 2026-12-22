@@ -21,6 +21,10 @@
         "globalListUser": { "type": "string", "description": "Usuário padrão da lista autorizada." },
         "globalListPass": { "type": "string", "description": "Senha padrão da lista autorizada." },
         "globalOutput": { "type": "string", "enum": ["m3u8", "ts"], "description": "Formato de saída padrão da lista M3U." },
+        "layoutTheme": { "type": "string", "enum": ["hub", "classic", "compact"], "description": "Layout do player sincronizado automaticamente nos APKs." },
+        "announcementTitle": { "type": "string", "description": "Título do aviso exibido na tela de avisos do APK." },
+        "announcementBody": { "type": "string", "description": "Mensagem completa do aviso exibido no APK." },
+        "announcementActive": { "type": "boolean", "description": "Indica se o aviso está ativo para os clientes." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -119,6 +123,10 @@
         "playlistUrl": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "suspended"] },
         "expiresAt": { "type": "string", "description": "Data ISO YYYY-MM-DD." },
+        "layoutTheme": { "type": "string", "enum": ["hub", "classic", "compact"] },
+        "announcementTitle": { "type": "string" },
+        "announcementBody": { "type": "string" },
+        "announcementActive": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

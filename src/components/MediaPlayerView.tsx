@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
   AlertCircle,
+  ArrowLeft,
+  BellRing,
+  Calendar,
+  ChevronRight,
   Clapperboard,
   Film,
   Heart,
@@ -21,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   ACCENT_PRESETS,
+  type LayoutTheme,
   type MediaSection,
   type PlaylistItem,
   type SavedPlaylist,
@@ -28,7 +33,7 @@ import {
 } from '../types';
 import { classifyPlaylistItem, fetchAuthorizedM3u, parseM3uText } from '../lib/m3uParser';
 import { isNativeExoPlayerAvailable, playWithNativeExoPlayer } from '../lib/nativePlayer';
-import { isValidHttpUrl } from '../lib/validators';
+import { formatIsoPtBr, isValidHttpUrl } from '../lib/validators';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
 import { BrandLogo } from './BrandLogo';
 
@@ -41,13 +46,30 @@ interface MediaPlayerViewProps {
   reloadTrigger?: number;
   guestMode?: boolean;
   kioskMode?: boolean;
+  expiresAt?: string;
+  onRefreshPanel?: () => void;
+  announcementsOpenTrigger?: number;
 }
 
 const FAVORITES_STORAGE_KEY = 'veloplayer_fav_urls_v1';
+const SEEN_ANNOUNCEMENT_KEY = 'veloplayer_seen_announcement_v1';
 const INITIAL_VISIBLE_ITEMS = 120;
 
 type ImportTab = 'url' | 'file' | 'manual';
 type CatalogTab = MediaSection | 'favorites';
+type ViewMode = 'hub' | 'catalog';
+
+function formatClock(now: Date): string {
+  return now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatDateLong(now: Date): string {
+  return now.toLocaleDateString('pt-BR', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+  });
+}
 
 function getItemSection(item: PlaylistItem): MediaSection {
   return item.section ?? classifyPlaylistItem(item);
@@ -122,12 +144,28 @@ export function MediaPlayerView({
   reloadTrigger = 0,
   guestMode = false,
   kioskMode = false,
+  expiresAt,
+  onRefreshPanel,
+  announcementsOpenTrigger = 0,
 }: MediaPlayerViewProps) {
   const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
+  const layoutTheme: LayoutTheme = branding.layoutTheme ?? 'hub';
+  const announcementTitle = (branding.announcementTitle ?? '').trim();
+  const announcementBody = (branding.announcementBody ?? '').trim();
+  const hasActiveAnnouncement = Boolean(
+    branding.announcementActive && (announcementTitle || announcementBody),
+  );
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerShellRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [viewMode, setViewMode] = useState<ViewMode>(
+    layoutTheme === 'hub' ? 'hub' : 'catalog',
+  );
+  const [announcementsOpen, setAnnouncementsOpen] = useState(false);
+  const [clockNow, setClockNow] = useState(() => new Date());
 
   const [items, setItems] = useState<PlaylistItem[]>([]);
   const [sourceLabel, setSourceLabel] = useState('');
@@ -200,6 +238,60 @@ export function MediaPlayerView({
   useEffect(() => {
     setBackdropFailed(false);
   }, [branding.backdropUrl]);
+
+  // Auto-switch viewMode whenever admin updates layoutTheme remotely
+  useEffect(() => {
+    setViewMode(layoutTheme === 'hub' ? 'hub' : 'catalog');
+  }, [layoutTheme]);
+
+  // Live digital clock on Hub home screen
+  useEffect(() => {
+    if (viewMode !== 'hub') return;
+    setClockNow(new Date());
+    const id = window.setInterval(() => setClockNow(new Date()), 30000);
+    return () => window.clearInterval(id);
+  }, [viewMode]);
+
+  // External trigger from top header "Avisos" button
+  useEffect(() => {
+    if (announcementsOpenTrigger > 0) {
+      setAnnouncementsOpen(true);
+    }
+  }, [announcementsOpenTrigger]);
+
+  // Show a newly published announcement once per unique message on the APK
+  useEffect(() => {
+    if (!kioskMode || !hasActiveAnnouncement) return;
+    const signature = `${announcementTitle}::${announcementBody}`;
+    try {
+      const seen = localStorage.getItem(SEEN_ANNOUNCEMENT_KEY);
+      if (seen !== signature) {
+        localStorage.setItem(SEEN_ANNOUNCEMENT_KEY, signature);
+        setAnnouncementsOpen(true);
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }, [kioskMode, hasActiveAnnouncement, announcementTitle, announcementBody]);
+
+  // D-pad / keyboard Back & Escape ergonomics for TV Box and desktop
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (announcementsOpen) {
+        event.preventDefault();
+        setAnnouncementsOpen(false);
+      } else if (isImportOpen) {
+        event.preventDefault();
+        setIsImportOpen(false);
+      } else if (layoutTheme === 'hub' && viewMode === 'catalog' && !activeItem) {
+        event.preventDefault();
+        setViewMode('hub');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [announcementsOpen, isImportOpen, layoutTheme, viewMode, activeItem]);
 
   useEffect(() => {
     try {
@@ -541,6 +633,24 @@ export function MediaPlayerView({
     { key: 'favorites', label: 'Favoritos', count: tabCounts.favorites, icon: Heart },
   ];
 
+  const isCompactLayout = layoutTheme === 'compact';
+
+  const openHubSection = (tab: CatalogTab) => {
+    handleSelectTab(tab);
+    setViewMode('catalog');
+  };
+
+  const handleRefreshAction = () => {
+    if (onRefreshPanel) {
+      onRefreshPanel();
+    } else if (primarySavedPlaylist?.url) {
+      handleRetryLoad();
+    } else if (!kioskMode) {
+      setImportError('');
+      setIsImportOpen(true);
+    }
+  };
+
   return (
     <div className={kioskMode ? 'flex-1 flex flex-col gap-3 min-h-0' : 'space-y-4 sm:space-y-5'}>
       {!kioskMode && (
@@ -564,6 +674,18 @@ export function MediaPlayerView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAnnouncementsOpen(true)}
+              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              style={hasActiveAnnouncement ? { borderColor: accent.border } : undefined}
+            >
+              <BellRing
+                className="w-3.5 h-3.5"
+                style={hasActiveAnnouncement ? { color: accent.text } : undefined}
+              />
+              Avisos
+            </button>
             {items.length > 0 && (
               <button
                 type="button"
@@ -573,7 +695,7 @@ export function MediaPlayerView({
                   setSourceLabel('');
                   setSelectedGroup('Todas');
                 }}
-                className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Limpar lista
@@ -585,7 +707,7 @@ export function MediaPlayerView({
                 setImportError('');
                 setIsImportOpen(true);
               }}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               style={{ backgroundColor: accent.primary }}
             >
               <Plus className="w-4 h-4" />
@@ -595,78 +717,369 @@ export function MediaPlayerView({
         </div>
       )}
 
-      {/* Top catalog bar: Ao vivo | Filmes | Séries | Favoritos + Search + Reload */}
-      <div className="bg-[#121620] border border-[#232A3B] rounded-xl p-2 sm:p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+      {/* HUB HOME VIEW (Professional IBO-Revenda-style portal synced via layoutTheme === 'hub') */}
+      {viewMode === 'hub' && layoutTheme === 'hub' ? (
         <div
-          className="flex items-center gap-1 overflow-x-auto pb-0.5 md:pb-0"
-          role="tablist"
-          aria-label="Seções de mídia"
+          className="relative flex-1 min-h-[380px] rounded-2xl border border-[#232A3B] overflow-hidden p-4 sm:p-6 lg:p-8 flex flex-col justify-between gap-5"
+          style={{
+            background: `radial-gradient(circle at 18% 18%, ${accent.soft}, transparent 52%), radial-gradient(circle at 86% 85%, rgba(30,41,59,0.45), transparent 55%), #07090D`,
+          }}
         >
-          {tabMeta.map(({ key, label, count, icon: Icon }) => {
-            const active = activeTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => handleSelectTab(key)}
-                className={`min-h-[40px] inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  active ? 'text-white' : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
-                }`}
-                style={active ? { backgroundColor: accent.primary } : undefined}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{label}</span>
-                {items.length > 0 && (
-                  <span
-                    className={`text-[11px] font-mono tabular-nums ${
-                      active ? 'text-white/85' : 'text-slate-500'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2 w-full md:w-auto md:min-w-[260px] lg:min-w-[320px]">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={`Buscar em ${
-                activeTab === 'live'
-                  ? 'Ao vivo'
-                  : activeTab === 'movies'
-                    ? 'Filmes'
-                    : activeTab === 'series'
-                      ? 'Séries'
-                      : 'Favoritos'
-              }...`}
-              className="w-full min-h-[40px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+          {canShowBackdropImg && (
+            <img
+              src={branding.backdropUrl}
+              alt="Fundo personalizável do portal"
+              referrerPolicy="no-referrer"
+              onError={() => setBackdropFailed(true)}
+              className="absolute inset-0 w-full h-full object-cover opacity-35 pointer-events-none"
             />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-b from-[#07090D]/55 via-[#07090D]/45 to-[#07090D]/85 pointer-events-none" />
+
+          {/* Portal Top Row: Brand + Live Clock & Date */}
+          <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <BrandLogo
+                logoUrl={branding.logoUrl}
+                appName={branding.appName}
+                accentPrimary={accent.primary}
+                size="md"
+              />
+              <div className="min-w-0">
+                <h2 className="font-display text-lg sm:text-2xl font-bold text-white tracking-tight truncate">
+                  {branding.appName}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300 truncate max-w-md">
+                  {importLoading
+                    ? 'Sincronizando canais, filmes e séries...'
+                    : items.length > 0
+                      ? `${items.length} itens prontos para reprodução`
+                      : importError
+                        ? 'Falha ao baixar lista — toque em Atualizar'
+                        : branding.tagline || 'Central de entretenimento'}
+                </p>
+              </div>
+            </div>
+
+            <div className="text-right shrink-0">
+              <p className="font-mono text-2xl sm:text-3xl lg:text-4xl font-bold text-white tabular-nums leading-none">
+                {formatClock(clockNow)}
+              </p>
+              <p className="text-xs text-slate-300 mt-1 capitalize">
+                {formatDateLong(clockNow)}
+                {expiresAt && (
+                  <>
+                    <span className="text-slate-500 mx-1.5" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-emerald-400 tabular-nums">
+                      Ativo até {formatIsoPtBr(expiresAt)}
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
           </div>
 
-          {kioskMode && primarySavedPlaylist?.url && (
+          {/* Active Announcement Strip */}
+          {hasActiveAnnouncement && (
             <button
               type="button"
-              onClick={handleRetryLoad}
-              disabled={importLoading}
-              title="Recarregar lista"
-              aria-label="Recarregar lista"
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+              onClick={() => setAnnouncementsOpen(true)}
+              className="relative z-10 w-full text-left bg-[#121620]/90 hover:bg-[#171E2E] border rounded-xl px-4 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+              style={{ borderColor: accent.border }}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${importLoading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Recarregar</span>
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: accent.soft }}
+                >
+                  <BellRing className="w-4 h-4" style={{ color: accent.text }} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                    {announcementTitle || 'Aviso do administrador'}
+                  </p>
+                  {announcementBody && (
+                    <p className="text-xs text-slate-300 truncate mt-0.5">{announcementBody}</p>
+                  )}
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </button>
           )}
+
+          {/* Error banner if automatic list download failed */}
+          {kioskMode && importError && items.length === 0 && !importLoading && (
+            <div className="relative z-10 bg-rose-950/55 border border-rose-500/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <p className="text-xs sm:text-sm text-rose-200">{importError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetryLoad}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer shrink-0"
+                style={{ backgroundColor: accent.primary }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Tentar novamente
+              </button>
+            </div>
+          )}
+
+          {/* Main Tile Grid (TV Box & Mobile friendly large focus targets) */}
+          <div className="relative z-10 grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
+            <button
+              type="button"
+              onClick={() => openHubSection('live')}
+              className="group min-h-[112px] sm:min-h-[136px] lg:min-h-[156px] rounded-2xl border bg-[#121620]/90 hover:bg-[#192030] p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer transition-all"
+              style={{
+                borderColor: accent.border,
+                backgroundImage: `linear-gradient(135deg, ${accent.soft}, transparent 65%)`,
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span
+                  className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: accent.primary }}
+                >
+                  <Tv className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
+                </span>
+                {items.length > 0 && (
+                  <span className="font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">
+                    {tabCounts.live}
+                  </span>
+                )}
+              </div>
+              <div>
+                <p className="font-display text-base sm:text-xl font-bold text-white">Ao vivo</p>
+                <p className="text-xs text-slate-300 mt-0.5">Canais e esportes em grade</p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openHubSection('movies')}
+              className="group min-h-[112px] sm:min-h-[136px] lg:min-h-[156px] rounded-2xl border border-[#2A3347] hover:border-slate-400 bg-[#121620]/90 hover:bg-[#192030] p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer transition-all"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-sky-600/25 border border-sky-400/35 flex items-center justify-center shrink-0">
+                  <Film className="w-5 h-5 sm:w-6 sm:h-6 text-sky-300" />
+                </span>
+                {items.length > 0 && (
+                  <span className="font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">
+                    {tabCounts.movies}
+                  </span>
+                )}
+              </div>
+              <div>
+                <p className="font-display text-base sm:text-xl font-bold text-white">Filmes</p>
+                <p className="text-xs text-slate-400 mt-0.5">Catálogo com capas</p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openHubSection('series')}
+              className="group min-h-[112px] sm:min-h-[136px] lg:min-h-[156px] rounded-2xl border border-[#2A3347] hover:border-slate-400 bg-[#121620]/90 hover:bg-[#192030] p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer transition-all"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-emerald-600/25 border border-emerald-400/35 flex items-center justify-center shrink-0">
+                  <Clapperboard className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300" />
+                </span>
+                {items.length > 0 && (
+                  <span className="font-mono text-lg sm:text-2xl font-bold text-white tabular-nums">
+                    {tabCounts.series}
+                  </span>
+                )}
+              </div>
+              <div>
+                <p className="font-display text-base sm:text-xl font-bold text-white">Séries</p>
+                <p className="text-xs text-slate-400 mt-0.5">Temporadas e episódios</p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openHubSection('favorites')}
+              className="group min-h-[104px] sm:min-h-[124px] lg:min-h-[136px] rounded-2xl border border-[#2A3347] hover:border-slate-400 bg-[#121620]/85 hover:bg-[#192030] p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer transition-all"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="w-10 h-10 rounded-xl bg-rose-600/20 border border-rose-400/35 flex items-center justify-center shrink-0">
+                  <Heart className="w-5 h-5 text-rose-300" />
+                </span>
+                <span className="font-mono text-base sm:text-xl font-bold text-white tabular-nums">
+                  {tabCounts.favorites}
+                </span>
+              </div>
+              <div>
+                <p className="font-display text-sm sm:text-lg font-bold text-white">Favoritos</p>
+                <p className="text-xs text-slate-400 mt-0.5">Acesso rápido</p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAnnouncementsOpen(true)}
+              className="group min-h-[104px] sm:min-h-[124px] lg:min-h-[136px] rounded-2xl border bg-[#121620]/85 hover:bg-[#192030] p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer transition-all"
+              style={{
+                borderColor: hasActiveAnnouncement ? accent.primary : '#2A3347',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span
+                  className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
+                  style={{
+                    backgroundColor: hasActiveAnnouncement ? accent.soft : 'rgba(255,255,255,0.04)',
+                    borderColor: hasActiveAnnouncement ? accent.border : 'rgba(255,255,255,0.1)',
+                  }}
+                >
+                  <BellRing
+                    className="w-5 h-5"
+                    style={{ color: hasActiveAnnouncement ? accent.text : '#CBD5E1' }}
+                  />
+                </span>
+                {hasActiveAnnouncement && (
+                  <span
+                    className="text-[11px] font-semibold"
+                    style={{ color: accent.text }}
+                  >
+                    Novo
+                  </span>
+                )}
+              </div>
+              <div>
+                <p className="font-display text-sm sm:text-lg font-bold text-white">Avisos</p>
+                <p className="text-xs text-slate-400 mt-0.5 truncate">
+                  {hasActiveAnnouncement ? announcementTitle || 'Comunicado ativo' : 'Recados e suporte'}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleRefreshAction}
+              disabled={importLoading}
+              className="group min-h-[104px] sm:min-h-[124px] lg:min-h-[136px] rounded-2xl border border-[#2A3347] hover:border-slate-400 bg-[#121620]/85 hover:bg-[#192030] p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer transition-all disabled:opacity-60"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="w-10 h-10 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
+                  <RefreshCw
+                    className={`w-5 h-5 text-slate-200 ${importLoading ? 'animate-spin' : ''}`}
+                  />
+                </span>
+              </div>
+              <div>
+                <p className="font-display text-sm sm:text-lg font-bold text-white">
+                  {importLoading ? 'Atualizando...' : 'Atualizar'}
+                </p>
+                <p className="text-xs text-slate-400 mt-0.5">Sincronizar lista e layout</p>
+              </div>
+            </button>
+          </div>
+
+          {/* Hub Bottom Bar */}
+          <div className="relative z-10 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-300 pt-2 border-t border-white/10">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {deviceIdentity && (
+                <span className="font-mono tabular-nums">
+                  MAC {deviceIdentity.macAddress} · Chave {deviceIdentity.deviceKey}
+                </span>
+              )}
+            </div>
+            {branding.supportContact && (
+              <span className="font-medium text-slate-200 truncate">
+                Suporte: {branding.supportContact}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          {/* Top catalog bar: Optional Back to Hub + Ao vivo | Filmes | Séries | Favoritos + Search + Avisos/Reload */}
+          <div className="bg-[#121620] border border-[#232A3B] rounded-xl p-2 sm:p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div
+              className="flex items-center gap-1 overflow-x-auto pb-0.5 md:pb-0"
+              role="tablist"
+              aria-label="Seções de mídia"
+            >
+              {layoutTheme === 'hub' && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('hub')}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer mr-1"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Início</span>
+                </button>
+              )}
+
+              {tabMeta.map(({ key, label, count, icon: Icon }) => {
+                const active = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSelectTab(key)}
+                    className={`min-h-[42px] inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active ? 'text-white' : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                    }`}
+                    style={active ? { backgroundColor: accent.primary } : undefined}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{label}</span>
+                    {items.length > 0 && (
+                      <span
+                        className={`text-[11px] font-mono tabular-nums ${
+                          active ? 'text-white/85' : 'text-slate-500'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 w-full md:w-auto md:min-w-[260px] lg:min-w-[320px]">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={`Buscar em ${
+                    activeTab === 'live'
+                      ? 'Ao vivo'
+                      : activeTab === 'movies'
+                        ? 'Filmes'
+                        : activeTab === 'series'
+                          ? 'Séries'
+                          : 'Favoritos'
+                  }...`}
+                  className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                />
+              </div>
+
+              {kioskMode && primarySavedPlaylist?.url && (
+                <button
+                  type="button"
+                  onClick={handleRetryLoad}
+                  disabled={importLoading}
+                  title="Recarregar lista"
+                  aria-label="Recarregar lista"
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${importLoading ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">Recarregar</span>
+                </button>
+              )}
+            </div>
+          </div>
 
       {/* Main split view: Left Categories + Right Grid (and inline Player when active) */}
       <div
@@ -1106,67 +1519,127 @@ export function MediaPlayerView({
                 </div>
               ) : (
                 <>
-                  <div
-                    className={`grid gap-2.5 sm:gap-3 ${
-                      isPosterTab
-                        ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                        : 'grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
-                    }`}
-                  >
-                    {displayedItems.map((item) => {
-                      const isSelected = item.id === selectedId;
-                      const isFav = favoritesSet.has(item.url);
-                      const cardIsPoster =
-                        isPosterTab ||
-                        (activeTab === 'favorites' && getItemSection(item) !== 'live');
-                      return (
-                        <div
-                          key={item.id}
-                          className={`group relative rounded-xl bg-[#0B0E14] border overflow-hidden transition-colors flex flex-col ${
-                            isSelected ? 'bg-[#171E2E]' : 'border-[#232A3B] hover:border-slate-500'
-                          }`}
-                          style={isSelected ? { borderColor: accent.primary } : undefined}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleCardSelect(item)}
-                            className="flex-1 flex flex-col text-left cursor-pointer focus-visible:outline-offset-[-2px]"
-                          >
-                            <MediaArtwork
-                              logo={item.logo}
-                              name={item.name}
-                              isPoster={cardIsPoster}
-                              accentSoft={accent.soft}
-                            />
-                            <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-1 min-w-0">
-                              <p className="text-xs sm:text-sm font-medium text-slate-100 line-clamp-2 leading-snug">
-                                {item.name}
-                              </p>
-                              <p className="text-[11px] text-slate-500 truncate">{item.group}</p>
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setFavorites((prev) =>
-                                prev.includes(item.url)
-                                  ? prev.filter((x) => x !== item.url)
-                                  : [...prev, item.url],
-                              );
-                            }}
-                            aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
-                            className={`absolute top-1.5 right-1.5 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-[#07090D]/75 hover:bg-[#07090D]/95 cursor-pointer ${
-                              isFav ? 'text-rose-400' : 'text-slate-300 hover:text-white'
+                  {isCompactLayout ? (
+                    <div className="divide-y divide-[#1E2534] border border-[#232A3B] rounded-xl overflow-hidden bg-[#0B0E14]">
+                      {displayedItems.map((item) => {
+                        const isSelected = item.id === selectedId;
+                        const isFav = favoritesSet.has(item.url);
+                        return (
+                          <div
+                            key={item.id}
+                            className={`flex items-center gap-2 pr-2 transition-colors ${
+                              isSelected ? 'bg-[#171E2E]' : 'hover:bg-white/[0.03]'
                             }`}
                           >
-                            <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
+                            <button
+                              type="button"
+                              onClick={() => handleCardSelect(item)}
+                              className="flex-1 min-w-0 min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                            >
+                              <div className="min-w-0 flex items-center gap-3">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: isSelected ? accent.primary : 'rgba(148,163,184,0.35)',
+                                  }}
+                                  aria-hidden="true"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium text-slate-100 truncate">
+                                    {item.name}
+                                  </p>
+                                  <p className="text-xs text-slate-500 truncate">{item.group}</p>
+                                </div>
+                              </div>
+                              <Play
+                                className="w-4 h-4 shrink-0"
+                                style={{ color: isSelected ? accent.text : '#64748B' }}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setFavorites((prev) =>
+                                  prev.includes(item.url)
+                                    ? prev.filter((x) => x !== item.url)
+                                    : [...prev, item.url],
+                                );
+                              }}
+                              aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
+                              className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-lg cursor-pointer shrink-0 ${
+                                isFav ? 'text-rose-400' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div
+                      className={`grid gap-2.5 sm:gap-3 ${
+                        isPosterTab
+                          ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
+                          : 'grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
+                      }`}
+                    >
+                      {displayedItems.map((item) => {
+                        const isSelected = item.id === selectedId;
+                        const isFav = favoritesSet.has(item.url);
+                        const cardIsPoster =
+                          isPosterTab ||
+                          (activeTab === 'favorites' && getItemSection(item) !== 'live');
+                        return (
+                          <div
+                            key={item.id}
+                            className={`group relative rounded-xl bg-[#0B0E14] border overflow-hidden transition-colors flex flex-col ${
+                              isSelected ? 'bg-[#171E2E]' : 'border-[#232A3B] hover:border-slate-500'
+                            }`}
+                            style={isSelected ? { borderColor: accent.primary } : undefined}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleCardSelect(item)}
+                              className="flex-1 flex flex-col text-left cursor-pointer focus-visible:outline-offset-[-2px]"
+                            >
+                              <MediaArtwork
+                                logo={item.logo}
+                                name={item.name}
+                                isPoster={cardIsPoster}
+                                accentSoft={accent.soft}
+                              />
+                              <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-1 min-w-0">
+                                <p className="text-xs sm:text-sm font-medium text-slate-100 line-clamp-2 leading-snug">
+                                  {item.name}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">{item.group}</p>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setFavorites((prev) =>
+                                  prev.includes(item.url)
+                                    ? prev.filter((x) => x !== item.url)
+                                    : [...prev, item.url],
+                                );
+                              }}
+                              aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
+                              className={`absolute top-1.5 right-1.5 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-[#07090D]/75 hover:bg-[#07090D]/95 cursor-pointer ${
+                                isFav ? 'text-rose-400' : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {filteredItems.length > displayedItems.length && (
                     <div className="pt-4">
@@ -1185,6 +1658,8 @@ export function MediaPlayerView({
           </div>
         </section>
       </div>
+        </>
+      )}
 
       {/* Footer metadata */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] sm:text-xs text-slate-400 px-1">
@@ -1390,6 +1865,122 @@ export function MediaPlayerView({
                   {importError}
                 </p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Dedicated Announcements Modal (Tela de Avisos) */}
+      {announcementsOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 pt-safe pb-safe"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="announcements-modal-title"
+        >
+          <div className="w-full max-w-lg bg-[#121620] border border-[#232A3B] rounded-2xl overflow-hidden max-h-[90dvh] flex flex-col">
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#232A3B] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: accent.soft }}
+                >
+                  <BellRing className="w-4 h-4" style={{ color: accent.text }} />
+                </span>
+                <h2
+                  id="announcements-modal-title"
+                  className="font-display text-base sm:text-lg font-semibold text-white truncate"
+                >
+                  Avisos e Comunicados
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnnouncementsOpen(false)}
+                aria-label="Fechar avisos"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-5 overflow-y-auto">
+              {hasActiveAnnouncement ? (
+                <div
+                  className="bg-[#0B0E14] border rounded-xl p-4 sm:p-5 space-y-2"
+                  style={{ borderColor: accent.border }}
+                >
+                  <h3 className="font-display text-base font-bold text-white">
+                    {announcementTitle || 'Comunicado importante'}
+                  </h3>
+                  {announcementBody && (
+                    <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-line">
+                      {announcementBody}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="bg-[#0B0E14] border border-[#232A3B] rounded-xl p-5 text-center space-y-1.5">
+                  <p className="text-sm font-medium text-slate-200">Nenhum aviso no momento</p>
+                  <p className="text-xs text-slate-400">
+                    Quando o administrador publicar um comunicado no painel, ele aparecerá aqui
+                    automaticamente.
+                  </p>
+                </div>
+              )}
+
+              {(deviceIdentity || expiresAt || branding.supportContact) && (
+                <div className="bg-[#0B0E14] border border-[#232A3B] rounded-xl p-4 space-y-2.5 text-xs">
+                  {expiresAt && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-400 inline-flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5" />
+                        Validade da licença
+                      </span>
+                      <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                        {formatIsoPtBr(expiresAt)}
+                      </span>
+                    </div>
+                  )}
+                  {deviceIdentity && (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-400">MAC</span>
+                        <span className="font-mono text-slate-200 tabular-nums">
+                          {deviceIdentity.macAddress}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-400">Chave</span>
+                        <span
+                          className="font-mono font-semibold tabular-nums"
+                          style={{ color: accent.text }}
+                        >
+                          {deviceIdentity.deviceKey}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  {branding.supportContact && (
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#232A3B]">
+                      <span className="text-slate-400">Suporte</span>
+                      <span className="text-slate-100 font-medium break-words text-right">
+                        {branding.supportContact}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[#232A3B] flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setAnnouncementsOpen(false)}
+                className="min-h-[44px] px-5 py-2 text-xs sm:text-sm font-semibold text-white rounded-lg cursor-pointer"
+                style={{ backgroundColor: accent.primary }}
+              >
+                Voltar ao player
+              </button>
             </div>
           </div>
         </div>

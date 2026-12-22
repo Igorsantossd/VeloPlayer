@@ -6,6 +6,8 @@ export type DeviceStatus = 'active' | 'suspended';
 export type PlaylistOutput = 'm3u8' | 'ts';
 export type NavSection = 'player' | 'overview' | 'devices' | 'servers' | 'playlists' | 'branding';
 
+export type LayoutTheme = 'hub' | 'classic' | 'compact';
+
 export interface WorkspaceBranding {
   ownerId: string;
   appName: string;
@@ -19,6 +21,10 @@ export interface WorkspaceBranding {
   globalListUser?: string;
   globalListPass?: string;
   globalOutput?: PlaylistOutput;
+  layoutTheme?: LayoutTheme;
+  announcementTitle?: string;
+  announcementBody?: string;
+  announcementActive?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -73,6 +79,10 @@ export interface DeviceConfigRecord {
   playlistUrl: string;
   status: DeviceStatus;
   expiresAt: string;
+  layoutTheme?: LayoutTheme;
+  announcementTitle?: string;
+  announcementBody?: string;
+  announcementActive?: boolean;
   updatedAt?: Timestamp;
 }
 
@@ -102,6 +112,8 @@ export const SCHEMA_LIMITS = {
   PLAYLIST_URL_MAX: 500,
   GLOBAL_USER_MAX: 120,
   GLOBAL_PASS_MAX: 120,
+  ANNOUNCEMENT_TITLE_MAX: 100,
+  ANNOUNCEMENT_BODY_MAX: 600,
   NOTES_MAX: 240,
 } as const;
 
@@ -178,6 +190,28 @@ export const ACCENT_PRESETS: Record<
 export const DEFAULT_BACKDROP_PATH = '';
 export const ADMIN_BANNER_PATH = '';
 
+export const LAYOUT_THEME_OPTIONS: {
+  key: LayoutTheme;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: 'hub',
+    label: 'Central Profissional',
+    description: 'Tela inicial em blocos grandes (Ao vivo, Filmes, Séries, Avisos) ideal para revenda e TV.',
+  },
+  {
+    key: 'classic',
+    label: 'Catálogo com Grade',
+    description: 'Abre direto nas abas com categorias na lateral e cartões de capa em grade.',
+  },
+  {
+    key: 'compact',
+    label: 'Lista Compacta (TV Box)',
+    description: 'Linhas amplas e leves para listas muito grandes e navegação rápida por controle remoto.',
+  },
+];
+
 export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   appName: 'VeloPlayer',
   tagline: 'Reprodutor de mídia white-label para listas próprias e autorizadas.',
@@ -187,4 +221,8 @@ export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   supportContact: '',
   disclaimerText:
     'Este reprodutor não fornece canais, filmes ou séries. Utilize apenas playlists próprias ou com autorização.',
+  layoutTheme: 'hub',
+  announcementTitle: '',
+  announcementBody: '',
+  announcementActive: false,
 };
