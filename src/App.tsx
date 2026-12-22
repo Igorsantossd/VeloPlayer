@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
+  Copy,
   LayoutDashboard,
   ListMusic,
-  LogIn,
   LogOut,
   Menu,
   MonitorPlay,
@@ -12,9 +13,9 @@ import {
   Tv,
   X,
 } from 'lucide-react';
-import { ACCENT_PRESETS, type NavSection } from './types';
+import { ACCENT_PRESETS, DEFAULT_BRANDING, type NavSection, type WorkspaceBranding } from './types';
 import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
-import { getOrCreateDeviceIdentity } from './lib/deviceIdentity';
+import { getOrCreateDeviceIdentity, type DeviceIdentity } from './lib/deviceIdentity';
 import { useWorkspace } from './hooks/useWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthGate } from './components/AuthGate';
@@ -26,20 +27,86 @@ import { ServersView } from './components/ServersView';
 import { PlaylistsView } from './components/PlaylistsView';
 import { BrandingView } from './components/BrandingView';
 
+const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
+
 const NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] = [
-  { key: 'player', label: 'Player', icon: MonitorPlay },
   { key: 'overview', label: 'Visão geral', icon: LayoutDashboard },
   { key: 'devices', label: 'Dispositivos', icon: Tv },
   { key: 'servers', label: 'Servidores / DNS', icon: Server },
   { key: 'playlists', label: 'Playlists', icon: ListMusic },
   { key: 'branding', label: 'Marca', icon: Palette },
+  { key: 'player', label: 'Prévia do player', icon: MonitorPlay },
 ];
 
-function WorkspaceShell() {
+function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdentity }) {
+  const branding: WorkspaceBranding = { ownerId: 'device', ...DEFAULT_BRANDING };
+  const accent = ACCENT_PRESETS[branding.accentColor];
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    document.title = `${branding.appName} — Player`;
+    const root = document.documentElement;
+    root.style.setProperty('--accent-500', accent.primary);
+    root.style.setProperty('--accent-400', accent.text);
+    root.style.setProperty('--accent-soft', accent.soft);
+    root.style.setProperty('--accent-border', accent.border);
+  }, [branding.appName, accent]);
+
+  const handleCopyIdentity = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        `MAC: ${deviceIdentity.macAddress}\nChave: ${deviceIdentity.deviceKey}`,
+      );
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failures on restricted WebViews
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
+      <header className="sticky top-0 z-30 min-h-14 px-4 sm:px-6 py-2 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+          <BrandLogo appName={branding.appName} accentPrimary={accent.primary} size="sm" />
+          <span className="font-display text-base font-bold tracking-tight text-white">
+            {branding.appName}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleCopyIdentity()}
+          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-mono text-slate-200 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+          title="Copiar MAC e Chave do dispositivo"
+        >
+          <span>
+            {deviceIdentity.macAddress} · {deviceIdentity.deviceKey}
+          </span>
+          {copied ? (
+            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          )}
+        </button>
+      </header>
+
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5">
+        <MediaPlayerView
+          branding={branding}
+          savedPlaylists={[]}
+          deviceIdentity={deviceIdentity}
+          guestMode
+        />
+      </main>
+    </div>
+  );
+}
+
+function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentity }) {
   const workspace = useWorkspace();
-  const deviceIdentity = useMemo(() => getOrCreateDeviceIdentity(), []);
   const [section, setSection] = useState<NavSection>('overview');
-  const [devicePlayerMode, setDevicePlayerMode] = useState(false);
+  const [previewPlayerMode, setPreviewPlayerMode] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingPlayerUrl, setPendingPlayerUrl] = useState<string | null>(null);
   const [verifyFeedback, setVerifyFeedback] = useState('');
@@ -48,7 +115,7 @@ function WorkspaceShell() {
   const accent = ACCENT_PRESETS[workspace.branding.accentColor] ?? ACCENT_PRESETS.amber;
 
   useEffect(() => {
-    document.title = `${workspace.branding.appName} — Player White-Label e Painel de Gestão`;
+    document.title = `${workspace.branding.appName} — Painel Administrativo Web`;
     const root = document.documentElement;
     root.style.setProperty('--accent-500', accent.primary);
     root.style.setProperty('--accent-400', accent.text);
@@ -64,14 +131,14 @@ function WorkspaceShell() {
     );
   }
 
-  // Device Player mode (works without login, displays auto-captured MAC & Key)
-  if ((!workspace.user || !workspace.emailVerified) && devicePlayerMode) {
+  // Optional player preview directly from web login/verification screen
+  if ((!workspace.user || !workspace.emailVerified) && previewPlayerMode) {
     return (
       <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
         <header className="sticky top-0 z-30 h-14 px-4 md:px-8 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex items-center justify-between gap-4">
           <button
             type="button"
-            onClick={() => setDevicePlayerMode(false)}
+            onClick={() => setPreviewPlayerMode(false)}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <BrandLogo appName={workspace.branding.appName} accentPrimary={accent.primary} size="sm" />
@@ -82,12 +149,11 @@ function WorkspaceShell() {
 
           <button
             type="button"
-            onClick={() => setDevicePlayerMode(false)}
+            onClick={() => setPreviewPlayerMode(false)}
             className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={{ backgroundColor: accent.primary }}
           >
-            <LogIn className="w-3.5 h-3.5" />
-            Painel Admin
+            Voltar ao Painel Web
           </button>
         </header>
 
@@ -107,7 +173,7 @@ function WorkspaceShell() {
     return (
       <AuthGate
         deviceIdentity={deviceIdentity}
-        onOpenDevicePlayer={() => setDevicePlayerMode(true)}
+        onOpenDevicePlayer={() => setPreviewPlayerMode(true)}
       />
     );
   }
@@ -144,9 +210,7 @@ function WorkspaceShell() {
     return (
       <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-[#121620] border border-[#232A3B] rounded-xl p-7 text-center space-y-4">
-          <h1 className="font-display text-xl font-semibold text-white">
-            Confirme seu e-mail
-          </h1>
+          <h1 className="font-display text-xl font-semibold text-white">Confirme seu e-mail</h1>
           <p className="text-sm text-slate-400">
             Enviamos um link de verificação para{' '}
             <span className="text-slate-200 font-medium">{workspace.user.email}</span>. Confirme
@@ -175,14 +239,6 @@ function WorkspaceShell() {
               className="w-full px-4 py-2 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer"
             >
               Reenviar e-mail de verificação
-            </button>
-            <button
-              type="button"
-              onClick={() => setDevicePlayerMode(true)}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-200 bg-white/5 hover:bg-white/10 rounded-lg cursor-pointer"
-            >
-              <MonitorPlay className="w-3.5 h-3.5" />
-              Abrir Player
             </button>
             <button
               type="button"
@@ -254,9 +310,6 @@ function WorkspaceShell() {
               {workspace.user.displayName || 'Administrador'}
             </p>
             <p className="text-xs text-slate-500 truncate">{workspace.user.email}</p>
-            <p className="text-[11px] font-mono text-slate-500 mt-1 tabular-nums">
-              MAC {deviceIdentity.macAddress}
-            </p>
           </div>
           <button
             type="button"
@@ -340,9 +393,6 @@ function WorkspaceShell() {
               </nav>
               <div className="p-4 border-t border-[#232A3B] space-y-3">
                 <p className="text-xs text-slate-400 truncate">{workspace.user.email}</p>
-                <p className="text-[11px] font-mono text-slate-500 tabular-nums">
-                  MAC {deviceIdentity.macAddress}
-                </p>
                 <button
                   type="button"
                   onClick={() => void logoutAccount()}
@@ -357,16 +407,6 @@ function WorkspaceShell() {
         )}
 
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
-          {section === 'player' && (
-            <MediaPlayerView
-              branding={workspace.branding}
-              savedPlaylists={workspace.playlists}
-              deviceIdentity={deviceIdentity}
-              initialPlaylistUrl={pendingPlayerUrl}
-              onConsumeInitialUrl={() => setPendingPlayerUrl(null)}
-            />
-          )}
-
           {section === 'overview' && (
             <OverviewView
               branding={workspace.branding}
@@ -416,6 +456,16 @@ function WorkspaceShell() {
           {section === 'branding' && (
             <BrandingView branding={workspace.branding} onSave={workspace.saveBranding} />
           )}
+
+          {section === 'player' && (
+            <MediaPlayerView
+              branding={workspace.branding}
+              savedPlaylists={workspace.playlists}
+              deviceIdentity={deviceIdentity}
+              initialPlaylistUrl={pendingPlayerUrl}
+              onConsumeInitialUrl={() => setPendingPlayerUrl(null)}
+            />
+          )}
         </main>
       </div>
     </div>
@@ -423,9 +473,15 @@ function WorkspaceShell() {
 }
 
 export default function App() {
+  const deviceIdentity = useMemo(() => getOrCreateDeviceIdentity(), []);
+
   return (
     <ErrorBoundary>
-      <WorkspaceShell />
+      {IS_PLAYER_ONLY_APP ? (
+        <StandalonePlayerShell deviceIdentity={deviceIdentity} />
+      ) : (
+        <AdminWorkspaceShell deviceIdentity={deviceIdentity} />
+      )}
     </ErrorBoundary>
   );
 }
