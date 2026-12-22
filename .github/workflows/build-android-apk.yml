@@ -60,6 +60,16 @@ jobs:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-${{ github.repository }}
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('.github/workflows/build-android-apk.yml') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Install Capacitor Android packages (pinned v7)
         run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
@@ -105,8 +115,6 @@ jobs:
               }
               fs.writeFileSync(mainActivityFile, mainJava, "utf8");
             }
-            console.log("=== MainActivity.java ===");
-            console.log(mainJava);
 
             // 2. Patch AndroidManifest.xml (cleartext + INTERNET + landscape + NativePlayerActivity)
             const manifestFile = "android/app/src/main/AndroidManifest.xml";
@@ -134,19 +142,26 @@ jobs:
               );
             }
             fs.writeFileSync(manifestFile, xml, "utf8");
-            console.log("=== AndroidManifest.xml ===");
-            console.log(xml);
 
-            // 3. Add AndroidX Media3 ExoPlayer dependencies to android/app/build.gradle
+            // 3. Ensure google() and mavenCentral() in root android/build.gradle allprojects
+            const rootGradleFile = "android/build.gradle";
+            let rootGradle = fs.readFileSync(rootGradleFile, "utf8");
+            if (!rootGradle.includes("dl.google.com/dl/android/maven2")) {
+              rootGradle = rootGradle.replace(
+                /allprojects\s*\{\s*repositories\s*\{/,
+                `allprojects {\n    repositories {\n        maven { url "https://dl.google.com/dl/android/maven2/" }\n        google()\n        mavenCentral()`
+              );
+              fs.writeFileSync(rootGradleFile, rootGradle, "utf8");
+            }
+
+            // 4. Add AndroidX Media3 ExoPlayer dependencies to android/app/build.gradle
             const appGradleFile = "android/app/build.gradle";
             let gradle = fs.readFileSync(appGradleFile, "utf8");
             if (!gradle.includes("androidx.media3:media3-exoplayer")) {
               const media3Deps = [
-                "    implementation \"androidx.media3:media3-common:1.5.1\"",
                 "    implementation \"androidx.media3:media3-exoplayer:1.5.1\"",
                 "    implementation \"androidx.media3:media3-exoplayer-hls:1.5.1\"",
                 "    implementation \"androidx.media3:media3-ui:1.5.1\"",
-                "    implementation \"androidx.media3:media3-datasource:1.5.1\"",
               ].join("\n");
               const depMatches = [...gradle.matchAll(/^dependencies\s*\{/gm)];
               if (depMatches.length === 0) {
@@ -156,8 +171,15 @@ jobs:
               gradle = gradle.slice(0, idx) + "\n" + media3Deps + gradle.slice(idx);
               fs.writeFileSync(appGradleFile, gradle, "utf8");
             }
-            console.log("=== android/app/build.gradle ===");
-            console.log(gradle);
+
+            // 5. Increase Gradle HTTP timeouts for reliable artifact downloads
+            const gradlePropsFile = "android/gradle.properties";
+            let props = fs.existsSync(gradlePropsFile) ? fs.readFileSync(gradlePropsFile, "utf8") : "";
+            if (!props.includes("http.connectionTimeout")) {
+              props += "\nsystemProp.org.gradle.internal.http.connectionTimeout=120000\n";
+              props += "systemProp.org.gradle.internal.http.socketTimeout=120000\n";
+              fs.writeFileSync(gradlePropsFile, props, "utf8");
+            }
           '
 
       - name: Accept Android SDK licenses and ensure target platform
@@ -182,7 +204,19 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set +e
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          STATUS=${PIPESTATUS[0]}
+          if [ $STATUS -ne 0 ]; then
+            echo "=== Primeira tentativa falhou, tentando novamente (download de dependências) ==="
+            ./gradlew assembleDebug --no-daemon --refresh-dependencies --stacktrace 2>&1 | tee /tmp/gradle-build.log
+            STATUS=${PIPESTATUS[0]}
+          fi
+          if [ $STATUS -ne 0 ]; then
+            echo "=== RESUMO DO ERRO ==="
+            grep -A 20 -E "FAILURE:|Could not resolve|Could not find|What went wrong:" /tmp/gradle-build.log | tail -n 60 || true
+            exit $STATUS
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
