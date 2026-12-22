@@ -32,8 +32,24 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.extractor.DefaultExtractorsFactory;
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @UnstableApi
 public class NativePlayerActivity extends AppCompatActivity {
@@ -54,6 +70,25 @@ public class NativePlayerActivity extends AppCompatActivity {
             "Preencher"
     };
 
+    private static final ExecutorService PROBE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final String DEFAULT_USER_AGENT = "VeloPlayer/1.0 (Android; ExoPlayer)";
+
+    private static class PlaybackAttempt {
+        final String url;
+        final boolean forceHls;
+        final boolean forceTs;
+
+        PlaybackAttempt(String url, boolean forceHls, boolean forceTs) {
+            this.url = url;
+            this.forceHls = forceHls;
+            this.forceTs = forceTs;
+        }
+
+        String key() {
+            return url + "|" + forceHls + "|" + forceTs;
+        }
+    }
+
     private ExoPlayer player;
     private PlayerView playerView;
     private LinearLayout topBar;
@@ -65,8 +100,11 @@ public class NativePlayerActivity extends AppCompatActivity {
     private String streamTitle = "Reprodução";
     private String streamGroup = "";
     private int resizeModeIndex = 0;
-    private boolean triedMimeFallback = false;
     private long savedPositionMs = 0L;
+
+    private List<PlaybackAttempt> attempts = new ArrayList<>();
+    private int currentAttemptIndex = 0;
+    private int probeGeneration = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -85,6 +123,9 @@ public class NativePlayerActivity extends AppCompatActivity {
                 : "";
         boolean initialCoverFit = intent != null && intent.getBooleanExtra(EXTRA_COVER_FIT, false);
         resizeModeIndex = initialCoverFit ? 1 : 0;
+
+        attempts = buildAttempts(streamUrl);
+        currentAttemptIndex = 0;
 
         buildLayout();
         enterImmersiveMode();
@@ -105,6 +146,74 @@ public class NativePlayerActivity extends AppCompatActivity {
                 && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
                 && host != null
                 && !host.trim().isEmpty();
+    }
+
+    private List<PlaybackAttempt> buildAttempts(String originalUrl) {
+        List<PlaybackAttempt> list = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        if (originalUrl == null || originalUrl.trim().isEmpty()) {
+            return list;
+        }
+        String url = originalUrl.trim();
+        String lower = url.toLowerCase();
+
+        boolean looksHls = looksLikeHls(lower);
+        boolean looksTs = lower.contains(".ts") || lower.contains("output=ts") || lower.contains("output=mpegts");
+
+        if (looksHls) {
+            addUnique(list, seen, new PlaybackAttempt(url, true, false));
+            addUnique(list, seen, new PlaybackAttempt(url, false, false));
+            String asTs = swapExtensionOrOutput(url, ".m3u8", ".ts", "m3u8", "ts");
+            if (!asTs.equals(url)) {
+                addUnique(list, seen, new PlaybackAttempt(asTs, false, true));
+                addUnique(list, seen, new PlaybackAttempt(asTs, false, false));
+            }
+        } else if (looksTs) {
+            addUnique(list, seen, new PlaybackAttempt(url, false, true));
+            addUnique(list, seen, new PlaybackAttempt(url, false, false));
+            addUnique(list, seen, new PlaybackAttempt(url, true, false));
+            String asHls = swapExtensionOrOutput(url, ".ts", ".m3u8", "ts", "m3u8");
+            if (!asHls.equals(url)) {
+                addUnique(list, seen, new PlaybackAttempt(asHls, true, false));
+            }
+        } else {
+            // Extensionless IPTV stream URLs (e.g. http://dns/user/pass/12345):
+            // Try HLS manifest first, then raw progressive/MPEG-TS, then explicit .m3u8 / .ts
+            addUnique(list, seen, new PlaybackAttempt(url, true, false));
+            addUnique(list, seen, new PlaybackAttempt(url, false, true));
+            addUnique(list, seen, new PlaybackAttempt(url, false, false));
+            if (isNumericStreamPath(url)) {
+                addUnique(list, seen, new PlaybackAttempt(url + ".m3u8", true, false));
+                addUnique(list, seen, new PlaybackAttempt(url + ".ts", false, true));
+            }
+        }
+
+        return list;
+    }
+
+    private void addUnique(List<PlaybackAttempt> list, Set<String> seen, PlaybackAttempt attempt) {
+        if (attempt.url != null && isValidHttpUrl(attempt.url) && seen.add(attempt.key())) {
+            list.add(attempt);
+        }
+    }
+
+    private boolean isNumericStreamPath(String url) {
+        if (url.contains("?") || url.contains("#")) {
+            return false;
+        }
+        return url.matches(".*/\\d+$");
+    }
+
+    private String swapExtensionOrOutput(String url, String fromExt, String toExt, String fromOut, String toOut) {
+        String updated = url;
+        if (updated.toLowerCase().contains(fromExt)) {
+            updated = updated.replaceAll("(?i)" + java.util.regex.Pattern.quote(fromExt) + "(\\?|$)", toExt + "$1");
+        }
+        if (updated.toLowerCase().contains("output=" + fromOut)) {
+            updated = updated.replaceAll("(?i)output=" + java.util.regex.Pattern.quote(fromOut), "output=" + toOut);
+        }
+        return updated;
     }
 
     private int dp(int value) {
@@ -153,7 +262,60 @@ public class NativePlayerActivity extends AppCompatActivity {
         );
         root.addView(playerView);
 
-        // Top translucent bar with back button, stream title, resize toggle, reload
+        // Error overlay sits underneath topBar so title & header actions stay crisp and clickable
+        errorOverlay = new LinearLayout(this);
+        errorOverlay.setOrientation(LinearLayout.VERTICAL);
+        errorOverlay.setGravity(Gravity.CENTER);
+        errorOverlay.setBackgroundColor(Color.argb(232, 7, 9, 13));
+        errorOverlay.setPadding(dp(24), dp(72), dp(24), dp(24));
+        errorOverlay.setVisibility(View.GONE);
+        errorOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        TextView errorTitle = new TextView(this);
+        errorTitle.setText("Não foi possível reproduzir");
+        errorTitle.setTextColor(Color.WHITE);
+        errorTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        errorTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        errorTitle.setGravity(Gravity.CENTER);
+        errorOverlay.addView(errorTitle);
+
+        errorMessageView = new TextView(this);
+        errorMessageView.setTextColor(Color.rgb(203, 213, 225));
+        errorMessageView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        errorMessageView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams msgParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        msgParams.setMargins(0, dp(10), 0, dp(20));
+        errorMessageView.setLayoutParams(msgParams);
+        errorOverlay.addView(errorMessageView);
+
+        LinearLayout errorActions = new LinearLayout(this);
+        errorActions.setOrientation(LinearLayout.HORIZONTAL);
+        errorActions.setGravity(Gravity.CENTER);
+
+        Button retryBtn = makeActionButton("Tentar novamente", Color.rgb(217, 119, 6));
+        retryBtn.setOnClickListener(v -> restartFromFirstAttempt());
+        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        retryParams.setMarginEnd(dp(12));
+        retryBtn.setLayoutParams(retryParams);
+        errorActions.addView(retryBtn);
+
+        Button exitBtn = makeActionButton("Voltar", Color.rgb(30, 38, 55));
+        exitBtn.setOnClickListener(v -> finish());
+        errorActions.addView(exitBtn);
+
+        errorOverlay.addView(errorActions);
+        root.addView(errorOverlay);
+
+        // Top translucent bar added AFTER errorOverlay so controls never dim behind the error scrim
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -170,7 +332,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         );
         topBar.setLayoutParams(topBarParams);
 
-        Button backBtn = makeActionButton("← Voltar", Color.argb(180, 18, 22, 32));
+        Button backBtn = makeActionButton("← Voltar", Color.argb(200, 18, 22, 32));
         backBtn.setOnClickListener(v -> finish());
         topBar.addView(backBtn);
 
@@ -204,7 +366,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         topBar.addView(titleBox);
 
-        resizeButton = makeActionButton(RESIZE_LABELS[resizeModeIndex], Color.argb(180, 18, 22, 32));
+        resizeButton = makeActionButton(RESIZE_LABELS[resizeModeIndex], Color.argb(200, 18, 22, 32));
         resizeButton.setOnClickListener(v -> cycleResizeMode());
         LinearLayout.LayoutParams resizeParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -214,73 +376,11 @@ public class NativePlayerActivity extends AppCompatActivity {
         resizeButton.setLayoutParams(resizeParams);
         topBar.addView(resizeButton);
 
-        Button reloadBtn = makeActionButton("↻", Color.argb(180, 18, 22, 32));
-        reloadBtn.setOnClickListener(v -> {
-            triedMimeFallback = false;
-            savedPositionMs = 0L;
-            hideError();
-            prepareStream(true);
-        });
+        Button reloadBtn = makeActionButton("↻", Color.argb(200, 18, 22, 32));
+        reloadBtn.setOnClickListener(v -> restartFromFirstAttempt());
         topBar.addView(reloadBtn);
 
         root.addView(topBar);
-
-        // Error overlay
-        errorOverlay = new LinearLayout(this);
-        errorOverlay.setOrientation(LinearLayout.VERTICAL);
-        errorOverlay.setGravity(Gravity.CENTER);
-        errorOverlay.setBackgroundColor(Color.argb(230, 7, 9, 13));
-        errorOverlay.setPadding(dp(24), dp(24), dp(24), dp(24));
-        errorOverlay.setVisibility(View.GONE);
-        errorOverlay.setLayoutParams(new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-        ));
-
-        TextView errorTitle = new TextView(this);
-        errorTitle.setText("Não foi possível reproduzir");
-        errorTitle.setTextColor(Color.WHITE);
-        errorTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        errorTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        errorTitle.setGravity(Gravity.CENTER);
-        errorOverlay.addView(errorTitle);
-
-        errorMessageView = new TextView(this);
-        errorMessageView.setTextColor(Color.rgb(203, 213, 225));
-        errorMessageView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        errorMessageView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams msgParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        msgParams.setMargins(0, dp(10), 0, dp(20));
-        errorMessageView.setLayoutParams(msgParams);
-        errorOverlay.addView(errorMessageView);
-
-        LinearLayout errorActions = new LinearLayout(this);
-        errorActions.setOrientation(LinearLayout.HORIZONTAL);
-        errorActions.setGravity(Gravity.CENTER);
-
-        Button retryBtn = makeActionButton("Tentar novamente", Color.rgb(217, 119, 6));
-        retryBtn.setOnClickListener(v -> {
-            triedMimeFallback = false;
-            hideError();
-            prepareStream(true);
-        });
-        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        retryParams.setMarginEnd(dp(12));
-        retryBtn.setLayoutParams(retryParams);
-        errorActions.addView(retryBtn);
-
-        Button exitBtn = makeActionButton("Voltar", Color.rgb(30, 38, 55));
-        exitBtn.setOnClickListener(v -> finish());
-        errorActions.addView(exitBtn);
-
-        errorOverlay.addView(errorActions);
-        root.addView(errorOverlay);
 
         // Keep controls safely inside camera cutouts, notches, and TV overscan edges
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -300,7 +400,7 @@ public class NativePlayerActivity extends AppCompatActivity {
             if (errorOverlay != null) {
                 errorOverlay.setPadding(
                         dp(24) + safe.left,
-                        dp(24) + safe.top,
+                        dp(72) + safe.top,
                         dp(24) + safe.right,
                         dp(24) + safe.bottom
                 );
@@ -309,6 +409,18 @@ public class NativePlayerActivity extends AppCompatActivity {
         });
 
         setContentView(root);
+    }
+
+    private void restartFromFirstAttempt() {
+        probeGeneration++;
+        currentAttemptIndex = 0;
+        savedPositionMs = 0L;
+        hideError();
+        if (player == null) {
+            initPlayer();
+        } else {
+            prepareCurrentAttempt();
+        }
     }
 
     private Button makeActionButton(String label, int bgColor) {
@@ -335,7 +447,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         );
         states.addState(
                 new int[] {},
-                roundedBg(bgColor, 8, Color.argb(65, 255, 255, 255))
+                roundedBg(bgColor, 8, Color.argb(75, 255, 255, 255))
         );
         btn.setBackground(states);
         return btn;
@@ -368,13 +480,27 @@ public class NativePlayerActivity extends AppCompatActivity {
             return;
         }
 
+        Map<String, String> defaultHeaders = new HashMap<>();
+        defaultHeaders.put("Accept", "*/*");
+
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(20000)
-                .setUserAgent("VeloPlayer/1.0 (Android; ExoPlayer)");
+                .setReadTimeoutMs(25000)
+                .setUserAgent(DEFAULT_USER_AGENT)
+                .setDefaultRequestProperties(defaultHeaders);
 
-        DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(httpFactory);
+        // Increase MPEG-TS search window and allow non-IDR keyframes for live 4K/HEVC IPTV streams
+        DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setTsExtractorFlags(
+                        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                                | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                )
+                .setTsExtractorTimestampSearchBytes(112800 * 10);
+
+        DefaultMediaSourceFactory mediaSourceFactory =
+                new DefaultMediaSourceFactory(httpFactory, extractorsFactory);
 
         player = new ExoPlayer.Builder(this)
                 .setMediaSourceFactory(mediaSourceFactory)
@@ -384,38 +510,69 @@ public class NativePlayerActivity extends AppCompatActivity {
             @Override
             public void onPlaybackStateChanged(int playbackState) {
                 if (playbackState == Player.STATE_READY) {
+                    probeGeneration++;
                     hideError();
                 }
             }
 
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
-                if (!triedMimeFallback && looksLikeHls(streamUrl)) {
-                    triedMimeFallback = true;
-                    prepareStream(false);
+                if (shouldRetryNextAttempt(error) && currentAttemptIndex + 1 < attempts.size()) {
+                    currentAttemptIndex++;
+                    prepareCurrentAttempt();
                     return;
                 }
-                showError(mapPlaybackError(error));
+                String fallbackMsg = mapPlaybackError(error);
+                showError(fallbackMsg);
+
+                // Run a fast background probe to surface exact server response when container/manifest fails
+                if (isParsingError(error.errorCode)) {
+                    final int gen = ++probeGeneration;
+                    final String target = streamUrl;
+                    probeStreamDiagnostics(target, gen, fallbackMsg);
+                }
             }
         });
 
         playerView.setPlayer(player);
-        prepareStream(looksLikeHls(streamUrl));
+        prepareCurrentAttempt();
     }
 
-    private boolean looksLikeHls(String url) {
-        String lower = url.toLowerCase();
-        return lower.contains(".m3u8") || lower.contains("type=m3u8") || lower.contains("output=m3u8");
+    private boolean isParsingError(int code) {
+        return code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                || code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                || code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                || code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED;
     }
 
-    private void prepareStream(boolean hintHls) {
-        if (player == null) {
+    private boolean shouldRetryNextAttempt(PlaybackException error) {
+        int code = error.errorCode;
+        return isParsingError(code)
+                || code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                || code == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+                || code == PlaybackException.ERROR_CODE_IO_UNSPECIFIED;
+    }
+
+    private boolean looksLikeHls(String urlLower) {
+        return urlLower.contains(".m3u8")
+                || urlLower.contains("type=m3u8")
+                || urlLower.contains("output=m3u8");
+    }
+
+    private void prepareCurrentAttempt() {
+        if (player == null || attempts.isEmpty()) {
             return;
         }
-        MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(streamUrl));
-        if (hintHls && looksLikeHls(streamUrl)) {
+        int idx = Math.max(0, Math.min(currentAttemptIndex, attempts.size() - 1));
+        PlaybackAttempt attempt = attempts.get(idx);
+
+        MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(attempt.url));
+        if (attempt.forceHls) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8);
+        } else if (attempt.forceTs) {
+            builder.setMimeType(MimeTypes.VIDEO_MP2T);
         }
+
         player.setMediaItem(builder.build());
         if (savedPositionMs > 0L) {
             player.seekTo(savedPositionMs);
@@ -424,15 +581,148 @@ public class NativePlayerActivity extends AppCompatActivity {
         player.prepare();
     }
 
+    private void probeStreamDiagnostics(String startUrl, int expectedGen, String fallbackMsg) {
+        PROBE_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String current = startUrl;
+                int status = 0;
+                for (int hop = 0; hop <= 6; hop++) {
+                    if (!isValidHttpUrl(current)) {
+                        return;
+                    }
+                    URL url = new URL(current);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(6000);
+                    conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT);
+                    conn.setRequestProperty("Accept", "*/*");
+                    conn.setRequestProperty("Connection", "close");
+
+                    status = conn.getResponseCode();
+                    if (status == HttpURLConnection.HTTP_MOVED_PERM
+                            || status == HttpURLConnection.HTTP_MOVED_TEMP
+                            || status == HttpURLConnection.HTTP_SEE_OTHER
+                            || status == 307
+                            || status == 308) {
+                        String location = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (location == null || location.trim().isEmpty()) {
+                            break;
+                        }
+                        current = new URL(url, location.trim()).toString();
+                        continue;
+                    }
+                    break;
+                }
+
+                if (conn == null) {
+                    return;
+                }
+
+                String contentType = conn.getContentType() != null ? conn.getContentType().toLowerCase() : "";
+                InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                byte[] sample = readSampleBytes(stream, 240);
+                String textSample = new String(sample, StandardCharsets.UTF_8)
+                        .replaceAll("[\\r\\n\\t]+", " ")
+                        .replaceAll("\\s+", " ")
+                        .trim();
+
+                String diagnosis = null;
+                if (status >= 400) {
+                    diagnosis = "O servidor recusou este canal (HTTP " + status + ").";
+                } else if (sample.length == 0) {
+                    diagnosis = "O servidor respondeu vazio (HTTP " + status + "). O canal pode estar offline ou sem conexões livres.";
+                } else if (contentType.contains("text/html")
+                        || textSample.toLowerCase().contains("<html")
+                        || textSample.toLowerCase().contains("<!doctype")) {
+                    diagnosis = "O servidor devolveu uma página HTML em vez de vídeo (Content-Type: "
+                            + (contentType.isEmpty() ? "html" : contentType)
+                            + "). Verifique se o servidor bloqueia o app/IP ou se a conta está sem conexões livres.";
+                } else if (contentType.contains("application/json")
+                        || (textSample.startsWith("{") && textSample.endsWith("}"))) {
+                    diagnosis = "O servidor respondeu com erro em vez de vídeo: " + truncate(textSample, 140);
+                } else if (contentType.contains("text/plain") && isMostlyPrintable(sample)) {
+                    diagnosis = "O servidor enviou texto em vez de vídeo: \"" + truncate(textSample, 140) + "\"";
+                }
+
+                if (diagnosis != null) {
+                    final String msg = diagnosis;
+                    runOnUiThread(() -> {
+                        if (expectedGen == probeGeneration
+                                && !isFinishing()
+                                && !isDestroyed()
+                                && errorOverlay != null
+                                && errorOverlay.getVisibility() == View.VISIBLE) {
+                            errorMessageView.setText(msg);
+                        }
+                    });
+                }
+            } catch (Exception ignored) {
+                // Keep fallback message already displayed
+                runOnUiThread(() -> {
+                    if (expectedGen == probeGeneration
+                            && !isFinishing()
+                            && !isDestroyed()
+                            && errorMessageView != null
+                            && errorMessageView.getText().length() == 0) {
+                        errorMessageView.setText(fallbackMsg);
+                    }
+                });
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
+    }
+
+    private byte[] readSampleBytes(InputStream in, int maxBytes) throws Exception {
+        if (in == null) {
+            return new byte[0];
+        }
+        try (InputStream input = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[Math.min(maxBytes, 256)];
+            int total = 0;
+            int read;
+            while (total < maxBytes && (read = input.read(buf, 0, Math.min(buf.length, maxBytes - total))) != -1) {
+                out.write(buf, 0, read);
+                total += read;
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private boolean isMostlyPrintable(byte[] bytes) {
+        if (bytes.length == 0) return false;
+        int printable = 0;
+        for (byte b : bytes) {
+            int c = b & 0xFF;
+            if (c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 126) || c >= 192) {
+                printable++;
+            }
+        }
+        return printable >= (bytes.length * 0.85);
+    }
+
+    private String truncate(String text, int max) {
+        return text.length() <= max ? text : text.substring(0, max) + "...";
+    }
+
     private String mapPlaybackError(PlaybackException error) {
         Throwable cause = error.getCause();
         String detail = cause != null && cause.getMessage() != null ? " (" + cause.getMessage() + ")" : "";
         switch (error.errorCode) {
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
             case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
-                return "Falha de conexão com o servidor. Verifique sua internet ou se o link está online." + detail;
+                return "Falha de conexão com o servidor. Verifique sua internet ou se o canal está online." + detail;
             case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS:
                 return "O servidor recusou o acesso ou o link expirou." + detail;
+            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED:
+                return "O servidor não entregou um vídeo HLS/MPEG-TS válido para este canal (verificando resposta do servidor...)";
             case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED:
             case PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED:
                 return "Formato de transmissão inválido ou não reconhecido pelo ExoPlayer." + detail;
@@ -462,6 +752,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private void releasePlayer() {
+        probeGeneration++;
         if (player != null) {
             if (!player.isCurrentMediaItemLive()) {
                 savedPositionMs = Math.max(0L, player.getCurrentPosition());

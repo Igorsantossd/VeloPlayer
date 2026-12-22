@@ -76,12 +76,15 @@ export interface DeviceConfigRecord {
   updatedAt?: Timestamp;
 }
 
+export type MediaSection = 'live' | 'movies' | 'series';
+
 export interface PlaylistItem {
   id: string;
   name: string;
   url: string;
   group: string;
   logo?: string;
+  section?: MediaSection;
 }
 
 export const SCHEMA_LIMITS = {

@@ -1,4 +1,4 @@
-import type { PlaylistItem } from '../types';
+import type { MediaSection, PlaylistItem } from '../types';
 import { fetchTextWithNativeAndroid } from './nativePlayer';
 import { isValidHttpUrl } from './validators';
 
@@ -13,6 +13,53 @@ interface CapacitorHttpWindow extends Window {
       CapacitorHttp?: CapacitorHttpBridge;
     };
   };
+}
+
+export function classifyPlaylistItem(item: Pick<PlaylistItem, 'name' | 'url' | 'group'>): MediaSection {
+  const urlLower = (item.url || '').toLowerCase();
+  const groupLower = (item.group || '').toLowerCase();
+  const nameLower = (item.name || '').toLowerCase();
+
+  // 1. Standard Xtream Codes URL path prefixes (highest accuracy)
+  if (urlLower.includes('/series/')) return 'series';
+  if (urlLower.includes('/movie/') || urlLower.includes('/movies/') || urlLower.includes('/vod/')) {
+    return 'movies';
+  }
+  if (urlLower.includes('/live/')) return 'live';
+
+  // 2. Episode patterns in title (S01E01, T01E02, 1x03, Ep. 05)
+  if (/\bs\d{1,2}\s*e\d{1,3}\b/i.test(nameLower) || /\bt\d{1,2}\s*e\d{1,3}\b/i.test(nameLower) || /\b\d{1,2}x\d{2}\b/i.test(nameLower)) {
+    return 'series';
+  }
+
+  // 3. Explicit group keywords
+  const isLiveGroup =
+    /\b(canais|canal|ao\s*vivo|live|esportes?|espn|premiere|sportv|abertos?|not[ií]cias|jornais?|infantil|variedades|religiosos?|m[uú]sicas?|r[aá]dios?|24h|24\s*horas|bbb|pay\s*per\s*view|ppv)\b/i.test(
+      groupLower,
+    );
+
+  if (
+    /\b(s[eé]ries?|novelas?|doramas?|animes?|miniss[eé]ries?|temporadas?)\b/i.test(groupLower) &&
+    !isLiveGroup
+  ) {
+    return 'series';
+  }
+
+  if (
+    /\b(filmes?|movies?|vod|cinema|lan[cç]amentos?|colet[aâ]neas?|a[cç][aã]o|terror|com[eé]dia|drama|suspense|fic[cç][aã]o|aventura|romance|anima[cç][aã]o|faroeste|guerra|nacionais|legendados?|dublados?)\b/i.test(
+      groupLower,
+    ) &&
+    !isLiveGroup
+  ) {
+    return 'movies';
+  }
+
+  // 4. File extension fallback for direct VOD files
+  if (/\.(mp4|mkv|avi|mov|wmv|flv|webm)(\?|$)/i.test(urlLower)) {
+    return 'movies';
+  }
+
+  return 'live';
 }
 
 export function parseM3uText(content: string): PlaylistItem[] {
@@ -51,12 +98,17 @@ export function parseM3uText(content: string): PlaylistItem[] {
         }
       })();
 
+      const name = (pendingName || fallbackName).slice(0, 120);
+      const group = pendingGroup.slice(0, 60) || 'Geral';
+      const section = classifyPlaylistItem({ name, url: line, group });
+
       items.push({
         id: `item_${items.length}_${Date.now().toString(36)}`,
-        name: (pendingName || fallbackName).slice(0, 120),
+        name,
         url: line,
-        group: pendingGroup.slice(0, 60) || 'Geral',
+        group,
         logo: pendingLogo,
+        section,
       });
 
       pendingName = '';
