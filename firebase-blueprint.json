@@ -17,6 +17,10 @@
         },
         "supportContact": { "type": "string", "description": "Contato de suporte exibido ao cliente." },
         "disclaimerText": { "type": "string", "description": "Aviso legal exibido no player." },
+        "globalDnsUrl": { "type": "string", "description": "DNS único padrão usado para liberar todos os dispositivos ativos." },
+        "globalListUser": { "type": "string", "description": "Usuário padrão da lista autorizada." },
+        "globalListPass": { "type": "string", "description": "Senha padrão da lista autorizada." },
+        "globalOutput": { "type": "string", "enum": ["m3u8", "ts"], "description": "Formato de saída padrão da lista M3U." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

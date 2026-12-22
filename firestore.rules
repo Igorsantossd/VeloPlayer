@@ -37,7 +37,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
-          'accentColor', 'supportContact', 'disclaimerText', 'createdAt', 'updatedAt'
+          'accentColor', 'supportContact', 'disclaimerText',
+          'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
         && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
@@ -47,6 +49,10 @@ service cloud.firestore {
         && data.accentColor in ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate']
         && data.supportContact is string && data.supportContact.size() <= 120
         && data.disclaimerText is string && data.disclaimerText.size() <= 240
+        && (!('globalDnsUrl' in data) || isOptionalHttpUrl(data.globalDnsUrl, 300))
+        && (!('globalListUser' in data) || (data.globalListUser is string && data.globalListUser.size() <= 120))
+        && (!('globalListPass' in data) || (data.globalListPass is string && data.globalListPass.size() <= 120))
+        && (!('globalOutput' in data) || data.globalOutput in ['m3u8', 'ts'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -179,7 +185,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName', 'tagline', 'logoUrl', 'backdropUrl',
-          'accentColor', 'supportContact', 'disclaimerText', 'updatedAt'
+          'accentColor', 'supportContact', 'disclaimerText',
+          'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput',
+          'updatedAt'
         ]);
       allow delete: if isValidId(ownerId) && isOwner(ownerId);
 
@@ -233,6 +241,8 @@ service cloud.firestore {
             ))
             ||
             incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'updatedAt'])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'playlistUrl', 'updatedAt'])
             ||
             (incoming().serverId == '' && incoming().diff(existing()).affectedKeys().hasOnly(['serverId', 'serverDnsSnapshot', 'updatedAt']))
             ||

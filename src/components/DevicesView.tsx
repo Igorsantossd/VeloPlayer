@@ -526,7 +526,7 @@ export function DevicesView({
 
               <div>
                 <label htmlFor="dev-playlist" className="block text-xs font-medium text-slate-300 mb-1">
-                  URL da lista M3U autorizada enviada ao APK (opcional)
+                  URL da lista M3U (opcional — deixe em branco para usar a Lista Global)
                 </label>
                 <input
                   id="dev-playlist"
@@ -534,9 +534,19 @@ export function DevicesView({
                   maxLength={500}
                   value={draft.playlistUrl}
                   onChange={(e) => setDraft({ ...draft, playlistUrl: e.target.value })}
-                  placeholder="https://seu-servidor.exemplo/lista.m3u"
+                  placeholder={
+                    branding.globalDnsUrl
+                      ? `Herdará automaticamente ${branding.globalDnsUrl}`
+                      : 'https://seu-servidor.exemplo/lista.m3u'
+                  }
                   className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
                 />
+                {branding.globalDnsUrl && (
+                  <p className="text-xs text-emerald-400 mt-1">
+                    Se ficar em branco, este dispositivo receberá automaticamente o DNS, usuário e
+                    senha da Lista Global.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

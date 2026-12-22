@@ -23,6 +23,7 @@ import {
   type AccentKey,
   type ClientDevice,
   type DeviceStatus,
+  type PlaylistOutput,
   type SavedPlaylist,
   type ServerProfile,
   type ServerStatus,
@@ -30,6 +31,8 @@ import {
 } from '../types';
 import {
   addDaysToIso,
+  buildGlobalM3uUrl,
+  daysUntilIso,
   generateDocId,
   getTodayIso,
   isValidBackdropUrl,
@@ -72,6 +75,39 @@ export interface PlaylistDraft {
   description: string;
 }
 
+export interface GlobalPlaylistDraft {
+  globalDnsUrl: string;
+  globalListUser: string;
+  globalListPass: string;
+  globalOutput: PlaylistOutput;
+}
+
+function resolveDeviceSyncUrls(
+  branding: Pick<
+    WorkspaceBranding,
+    'globalDnsUrl' | 'globalListUser' | 'globalListPass' | 'globalOutput'
+  >,
+  deviceServerDns: string,
+  devicePlaylistUrl: string,
+  status: DeviceStatus,
+  expiresAt: string,
+): { serverDns: string; playlistUrl: string } {
+  if (status === 'suspended' || daysUntilIso(expiresAt) < 0) {
+    return { serverDns: '', playlistUrl: '' };
+  }
+  const globalDns = (branding.globalDnsUrl ?? '').trim().replace(/\/+$/, '');
+  const globalUrl = buildGlobalM3uUrl(
+    globalDns,
+    branding.globalListUser ?? '',
+    branding.globalListPass ?? '',
+    branding.globalOutput ?? 'm3u8',
+  );
+  return {
+    serverDns: deviceServerDns.trim() || globalDns,
+    playlistUrl: devicePlaylistUrl.trim() || globalUrl,
+  };
+}
+
 function buildDeviceConfigPayload(
   ownerId: string,
   branding: Pick<
@@ -83,12 +119,17 @@ function buildDeviceConfigPayload(
     | 'accentColor'
     | 'supportContact'
     | 'disclaimerText'
+    | 'globalDnsUrl'
+    | 'globalListUser'
+    | 'globalListPass'
+    | 'globalOutput'
   >,
   serverDns: string,
   playlistUrl: string,
   status: DeviceStatus,
   expiresAt: string,
 ) {
+  const resolved = resolveDeviceSyncUrls(branding, serverDns, playlistUrl, status, expiresAt);
   return {
     ownerId,
     appName: branding.appName,
@@ -98,8 +139,8 @@ function buildDeviceConfigPayload(
     accentColor: branding.accentColor,
     supportContact: branding.supportContact,
     disclaimerText: branding.disclaimerText,
-    serverDns,
-    playlistUrl,
+    serverDns: resolved.serverDns,
+    playlistUrl: resolved.playlistUrl,
     status,
     expiresAt,
     updatedAt: serverTimestamp(),
@@ -276,13 +317,17 @@ export function useWorkspace() {
         }
 
         // Push updated white-label branding to every registered device sync doc
+        const mergedBranding = {
+          ...effectiveBranding,
+          ...payload,
+        };
         for (const device of devices.slice(0, 200)) {
           const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
           batch.set(
             doc(db, 'deviceConfigs', hash),
             buildDeviceConfigPayload(
               uid,
-              payload,
+              mergedBranding,
               device.serverDnsSnapshot,
               device.playlistUrl,
               device.status,
@@ -294,6 +339,7 @@ export function useWorkspace() {
         await batch.commit();
 
         setBranding((prev) => ({
+          ...prev,
           ownerId: uid,
           appName: payload.appName,
           tagline: payload.tagline,
@@ -309,7 +355,107 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [uid, devices],
+    [uid, devices, effectiveBranding],
+  );
+
+  const saveGlobalPlaylist = useCallback(
+    async (draft: GlobalPlaylistDraft, applyToAllDevices = true) => {
+      if (!uid) throw new Error('Faça login para configurar a lista global.');
+      const globalDnsUrl = draft.globalDnsUrl.trim().replace(/\/+$/, '');
+      const globalListUser = draft.globalListUser.trim().slice(0, SCHEMA_LIMITS.GLOBAL_USER_MAX);
+      const globalListPass = draft.globalListPass.trim().slice(0, SCHEMA_LIMITS.GLOBAL_PASS_MAX);
+      const globalOutput: PlaylistOutput = draft.globalOutput === 'ts' ? 'ts' : 'm3u8';
+
+      if (globalDnsUrl && (!isValidHttpUrl(globalDnsUrl) || globalDnsUrl.length > SCHEMA_LIMITS.DNS_URL_MAX)) {
+        throw new Error('Informe um DNS válido começando com http:// ou https://.');
+      }
+      if ((globalDnsUrl || globalListUser || globalListPass) && (!globalDnsUrl || !globalListUser || !globalListPass)) {
+        throw new Error('Preencha DNS, usuário e senha da lista (ou deixe os três em branco para limpar).');
+      }
+
+      const generatedUrl = buildGlobalM3uUrl(
+        globalDnsUrl,
+        globalListUser,
+        globalListPass,
+        globalOutput,
+      );
+      if (generatedUrl.length > SCHEMA_LIMITS.PLAYLIST_URL_MAX) {
+        throw new Error('A URL gerada ultrapassa 500 caracteres. Use um DNS ou credencial mais curta.');
+      }
+
+      const path = `workspaces/${uid}`;
+      const ref = doc(db, 'workspaces', uid);
+      try {
+        const existing = await getDoc(ref);
+        const globalFields = {
+          globalDnsUrl,
+          globalListUser,
+          globalListPass,
+          globalOutput,
+          updatedAt: serverTimestamp(),
+        };
+        const mergedBranding: WorkspaceBranding = {
+          ...effectiveBranding,
+          globalDnsUrl,
+          globalListUser,
+          globalListPass,
+          globalOutput,
+        };
+
+        const batch = writeBatch(db);
+        if (existing.exists()) {
+          batch.update(ref, globalFields);
+        } else {
+          batch.set(ref, {
+            ownerId: uid,
+            appName: effectiveBranding.appName,
+            tagline: effectiveBranding.tagline,
+            logoUrl: effectiveBranding.logoUrl,
+            backdropUrl: effectiveBranding.backdropUrl,
+            accentColor: effectiveBranding.accentColor,
+            supportContact: effectiveBranding.supportContact,
+            disclaimerText: effectiveBranding.disclaimerText,
+            ...globalFields,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        let syncedCount = 0;
+        for (const device of devices.slice(0, 150)) {
+          const nextDns = applyToAllDevices ? globalDnsUrl : device.serverDnsSnapshot || globalDnsUrl;
+          const nextUrl = applyToAllDevices ? generatedUrl : device.playlistUrl || generatedUrl;
+          if (applyToAllDevices) {
+            batch.update(doc(db, 'workspaces', uid, 'devices', device.id), {
+              serverDnsSnapshot: nextDns,
+              playlistUrl: nextUrl,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+          batch.set(
+            doc(db, 'deviceConfigs', hash),
+            buildDeviceConfigPayload(
+              uid,
+              mergedBranding,
+              nextDns,
+              nextUrl,
+              device.status,
+              device.expiresAt,
+            ),
+          );
+          if (device.status === 'active' && daysUntilIso(device.expiresAt) >= 0) {
+            syncedCount += 1;
+          }
+        }
+
+        await batch.commit();
+        setBranding(mergedBranding);
+        return syncedCount;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [uid, devices, effectiveBranding],
   );
 
   const createServer = useCallback(
@@ -722,6 +868,7 @@ export function useWorkspace() {
     devices,
     playlists,
     saveBranding,
+    saveGlobalPlaylist,
     createServer,
     updateServer,
     deleteServer,

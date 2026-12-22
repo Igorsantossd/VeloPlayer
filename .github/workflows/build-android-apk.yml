@@ -124,8 +124,14 @@ jobs:
               );
             }
             if (!xml.includes(".NativePlayerActivity")) {
-              const activityTag = `        <activity\n            android:name=".NativePlayerActivity"\n            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"\n            android:exported="false"\n            android:screenOrientation="sensor"\n            android:theme="@style/Theme.AppCompat.NoActionBar" />\n`;
+              const activityTag = `        <activity\n            android:name=".NativePlayerActivity"\n            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"\n            android:exported="false"\n            android:screenOrientation="sensorLandscape"\n            android:theme="@style/Theme.AppCompat.NoActionBar" />\n`;
               xml = xml.replace(/<\/application>/, `${activityTag}    </application>`);
+            }
+            if (/android:name="\.MainActivity"/.test(xml) && !/android:name="\.MainActivity"[^>]*android:screenOrientation=/.test(xml)) {
+              xml = xml.replace(
+                /(<activity[^>]*android:name="\.MainActivity")/,
+                `$1\n            android:screenOrientation="sensorLandscape"`
+              );
             }
             fs.writeFileSync(manifestFile, xml, "utf8");
 

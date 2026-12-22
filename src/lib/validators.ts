@@ -25,6 +25,21 @@ export function isValidOptionalHttpUrl(value: string, maxLen: number): boolean {
   return isValidHttpUrl(trimmed);
 }
 
+export function buildGlobalM3uUrl(
+  dnsUrl: string,
+  username: string,
+  password: string,
+  output: 'm3u8' | 'ts' = 'm3u8',
+): string {
+  const cleanDns = dnsUrl.trim().replace(/\/+$/, '');
+  const cleanUser = username.trim();
+  const cleanPass = password.trim();
+  if (!cleanDns || !cleanUser || !cleanPass) return '';
+  if (!isValidHttpUrl(cleanDns)) return '';
+  const fmt = output === 'ts' ? 'ts' : 'm3u8';
+  return `${cleanDns}/get.php?username=${encodeURIComponent(cleanUser)}&password=${encodeURIComponent(cleanPass)}&type=m3u_plus&output=${fmt}`;
+}
+
 export function normalizeMacInput(raw: string): string {
   const hex = raw.toUpperCase().replace(/[^0-9A-F]/g, '').slice(0, 12);
   const parts = hex.match(/.{1,2}/g) ?? [];

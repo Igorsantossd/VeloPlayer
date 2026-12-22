@@ -3,6 +3,7 @@ import type { Timestamp } from 'firebase/firestore';
 export type AccentKey = 'amber' | 'emerald' | 'sky' | 'rose' | 'teal' | 'slate';
 export type ServerStatus = 'active' | 'maintenance';
 export type DeviceStatus = 'active' | 'suspended';
+export type PlaylistOutput = 'm3u8' | 'ts';
 export type NavSection = 'player' | 'overview' | 'devices' | 'servers' | 'playlists' | 'branding';
 
 export interface WorkspaceBranding {
@@ -14,6 +15,10 @@ export interface WorkspaceBranding {
   accentColor: AccentKey;
   supportContact: string;
   disclaimerText: string;
+  globalDnsUrl?: string;
+  globalListUser?: string;
+  globalListPass?: string;
+  globalOutput?: PlaylistOutput;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -92,6 +97,8 @@ export const SCHEMA_LIMITS = {
   DEVICE_KEY_MAX: 20,
   PLAYLIST_NAME_MAX: 80,
   PLAYLIST_URL_MAX: 500,
+  GLOBAL_USER_MAX: 120,
+  GLOBAL_PASS_MAX: 120,
   NOTES_MAX: 240,
 } as const;
 

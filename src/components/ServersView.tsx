@@ -1,19 +1,24 @@
-import { useState } from 'react';
-import { Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Eye, EyeOff, Pencil, Plus, Trash2, X } from 'lucide-react';
 import {
   ACCENT_PRESETS,
   type ClientDevice,
+  type PlaylistOutput,
   type ServerProfile,
   type ServerStatus,
   type WorkspaceBranding,
 } from '../types';
 import { sanitizeQuotaMessage } from '../lib/validators';
-import type { ServerDraft } from '../hooks/useWorkspace';
+import type { GlobalPlaylistDraft, ServerDraft } from '../hooks/useWorkspace';
 
 interface ServersViewProps {
   branding: WorkspaceBranding;
   servers: ServerProfile[];
   devices: ClientDevice[];
+  onSaveGlobalPlaylist: (
+    draft: GlobalPlaylistDraft,
+    applyToAllDevices: boolean,
+  ) => Promise<number | undefined>;
   onCreate: (draft: ServerDraft) => Promise<void>;
   onUpdate: (
     serverId: string,
@@ -29,6 +34,7 @@ export function ServersView({
   branding,
   servers,
   devices,
+  onSaveGlobalPlaylist,
   onCreate,
   onUpdate,
   onDelete,
@@ -42,6 +48,56 @@ export function ServersView({
   const [formError, setFormError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [pendingDelete, setPendingDelete] = useState<ServerProfile | null>(null);
+
+  const [globalDnsUrl, setGlobalDnsUrl] = useState(branding.globalDnsUrl ?? '');
+  const [globalListUser, setGlobalListUser] = useState(branding.globalListUser ?? '');
+  const [globalListPass, setGlobalListPass] = useState(branding.globalListPass ?? '');
+  const [globalOutput, setGlobalOutput] = useState<PlaylistOutput>(branding.globalOutput ?? 'm3u8');
+  const [showGlobalPass, setShowGlobalPass] = useState(false);
+  const [savingGlobal, setSavingGlobal] = useState(false);
+  const [globalError, setGlobalError] = useState('');
+
+  useEffect(() => {
+    setGlobalDnsUrl(branding.globalDnsUrl ?? '');
+    setGlobalListUser(branding.globalListUser ?? '');
+    setGlobalListPass(branding.globalListPass ?? '');
+    setGlobalOutput(branding.globalOutput ?? 'm3u8');
+  }, [
+    branding.globalDnsUrl,
+    branding.globalListUser,
+    branding.globalListPass,
+    branding.globalOutput,
+  ]);
+
+  const handleSaveGlobal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGlobalError('');
+    setSavingGlobal(true);
+    try {
+      const activeSynced = await onSaveGlobalPlaylist(
+        {
+          globalDnsUrl,
+          globalListUser,
+          globalListPass,
+          globalOutput,
+        },
+        true,
+      );
+      setFeedback(
+        globalDnsUrl.trim()
+          ? `Lista global salva e aplicada em ${activeSynced ?? 0} dispositivo(s) ativo(s). Dispositivos suspensos ou vencidos ficam bloqueados.`
+          : 'Lista global removida.',
+      );
+    } catch (err) {
+      setGlobalError(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : sanitizeQuotaMessage(err),
+      );
+    } finally {
+      setSavingGlobal(false);
+    }
+  };
 
   const countLinked = (serverId: string) =>
     devices.filter((device) => device.serverId === serverId).length;
@@ -142,6 +198,113 @@ export function ServersView({
           </button>
         </div>
       )}
+
+      <form
+        onSubmit={handleSaveGlobal}
+        className="bg-[#121620] border border-[#232A3B] rounded-xl p-5 sm:p-6 space-y-4"
+      >
+        <div>
+          <h2 className="font-display text-base font-semibold text-white">
+            Lista global (DNS único para todos os clientes liberados)
+          </h2>
+          <p className="text-xs text-slate-400 mt-1">
+            Configure um único DNS, usuário e senha. Todo dispositivo liberado em{' '}
+            <strong className="text-slate-200">Dispositivos</strong> recebe automaticamente esta
+            lista no APK; aparelhos suspensos ou expirados não recebem o endereço.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="md:col-span-2">
+            <label htmlFor="global-dns" className="block text-xs font-medium text-slate-300 mb-1">
+              DNS único do servidor (http:// ou https://)
+            </label>
+            <input
+              id="global-dns"
+              type="url"
+              maxLength={300}
+              value={globalDnsUrl}
+              onChange={(e) => setGlobalDnsUrl(e.target.value)}
+              placeholder="http://seu-servidor.exemplo:8080"
+              className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="global-user" className="block text-xs font-medium text-slate-300 mb-1">
+              Usuário da lista
+            </label>
+            <input
+              id="global-user"
+              type="text"
+              maxLength={120}
+              autoComplete="off"
+              value={globalListUser}
+              onChange={(e) => setGlobalListUser(e.target.value)}
+              placeholder="Seu usuário autorizado"
+              className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="global-pass" className="block text-xs font-medium text-slate-300 mb-1">
+              Senha da lista
+            </label>
+            <div className="relative">
+              <input
+                id="global-pass"
+                type={showGlobalPass ? 'text' : 'password'}
+                maxLength={120}
+                autoComplete="new-password"
+                value={globalListPass}
+                onChange={(e) => setGlobalListPass(e.target.value)}
+                placeholder="Sua senha autorizada"
+                className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg pl-3 pr-10 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowGlobalPass((v) => !v)}
+                aria-label={showGlobalPass ? 'Ocultar senha' : 'Mostrar senha'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+              >
+                {showGlobalPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+          <div className="flex items-center gap-2 text-xs text-slate-300">
+            <label htmlFor="global-output" className="text-slate-400">
+              Formato:
+            </label>
+            <select
+              id="global-output"
+              value={globalOutput}
+              onChange={(e) => setGlobalOutput(e.target.value as PlaylistOutput)}
+              className="bg-[#0B0E14] border border-[#232A3B] rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none"
+            >
+              <option value="m3u8">HLS (.m3u8)</option>
+              <option value="ts">MPEG-TS (.ts)</option>
+            </select>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingGlobal}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+            style={{ backgroundColor: accent.primary }}
+          >
+            {savingGlobal ? 'Aplicando...' : 'Salvar e liberar para todos os ativos'}
+          </button>
+        </div>
+
+        {globalError && (
+          <p className="text-xs text-rose-400" role="alert">
+            {globalError}
+          </p>
+        )}
+      </form>
 
       <div className="bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden">
         {servers.length === 0 ? (

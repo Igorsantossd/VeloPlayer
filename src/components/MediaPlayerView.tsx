@@ -35,6 +35,7 @@ interface MediaPlayerViewProps {
   initialPlaylistUrl?: string | null;
   onConsumeInitialUrl?: () => void;
   guestMode?: boolean;
+  kioskMode?: boolean;
 }
 
 const FAVORITES_STORAGE_KEY = 'veloplayer_fav_urls_v1';
@@ -48,6 +49,7 @@ export function MediaPlayerView({
   initialPlaylistUrl,
   onConsumeInitialUrl,
   guestMode = false,
+  kioskMode = false,
 }: MediaPlayerViewProps) {
   const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -361,59 +363,65 @@ export function MediaPlayerView({
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <BrandLogo
-              logoUrl={branding.logoUrl}
-              appName={branding.appName}
-              accentPrimary={accent.primary}
-              size="md"
-            />
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              {branding.appName}
-            </h1>
+    <div className={kioskMode ? 'space-y-3' : 'space-y-6'}>
+      {!kioskMode && (
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-3">
+              <BrandLogo
+                logoUrl={branding.logoUrl}
+                appName={branding.appName}
+                accentPrimary={accent.primary}
+                size="md"
+              />
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                {branding.appName}
+              </h1>
+            </div>
+            <p className="text-sm text-slate-400 mt-2 max-w-2xl">
+              {branding.tagline ||
+                'Reprodutor de mídia vazio. Importe sua lista M3U/HLS própria ou autorizada para começar.'}
+            </p>
           </div>
-          <p className="text-sm text-slate-400 mt-2 max-w-2xl">
-            {branding.tagline ||
-              'Reprodutor de mídia vazio. Importe sua lista M3U/HLS própria ou autorizada para começar.'}
-          </p>
-        </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {items.length > 0 && (
+          <div className="flex items-center gap-2 shrink-0">
+            {items.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setItems([]);
+                  setSelectedId(null);
+                  setSourceLabel('');
+                  setSelectedGroup('Todos');
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Limpar lista
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
-                setItems([]);
-                setSelectedId(null);
-                setSourceLabel('');
-                setSelectedGroup('Todos');
+                setImportError('');
+                setIsImportOpen(true);
               }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              style={{ backgroundColor: accent.primary }}
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              Limpar lista
+              <Plus className="w-4 h-4" />
+              Carregar lista M3U
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setImportError('');
-              setIsImportOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            style={{ backgroundColor: accent.primary }}
-          >
-            <Plus className="w-4 h-4" />
-            Carregar lista M3U
-          </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <div className="xl:col-span-8 space-y-3">
+      <div
+        className={`grid grid-cols-1 gap-4 items-start ${
+          kioskMode ? 'md:grid-cols-12' : 'xl:grid-cols-12 gap-6'
+        }`}
+      >
+        <div className={kioskMode ? 'md:col-span-7 lg:col-span-8 space-y-2' : 'xl:col-span-8 space-y-3'}>
           <div
             ref={playerShellRef}
             className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#07090D] border border-[#232A3B]"
@@ -679,7 +687,11 @@ export function MediaPlayerView({
           </div>
         </div>
 
-        <div className="xl:col-span-4 bg-[#121620] border border-[#232A3B] rounded-xl flex flex-col max-h-[580px]">
+        <div
+          className={`${
+            kioskMode ? 'md:col-span-5 lg:col-span-4 max-h-[calc(100vh-88px)]' : 'xl:col-span-4 max-h-[580px]'
+          } bg-[#121620] border border-[#232A3B] rounded-xl flex flex-col`}
+        >
           <div className="p-4 border-b border-[#232A3B] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
