@@ -1,5 +1,14 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -7,8 +16,6 @@ const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -72,12 +79,65 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-export async function loginWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+export async function registerAdminAccount(
+  email: string,
+  password: string,
+  displayName?: string,
+): Promise<User> {
+  const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  if (displayName?.trim()) {
+    await updateProfile(credential.user, { displayName: displayName.trim().slice(0, 60) });
+  }
+  try {
+    await sendEmailVerification(credential.user);
+  } catch {
+    // Non-fatal if verification mail throttling triggers
+  }
+  return credential.user;
 }
 
-export async function logoutAccount() {
+export async function loginAdminAccount(email: string, password: string): Promise<User> {
+  const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return credential.user;
+}
+
+export async function resendVerificationMail(user: User): Promise<void> {
+  await sendEmailVerification(user);
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function logoutAccount(): Promise<void> {
   return signOut(auth);
+}
+
+export function formatAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/operation-not-allowed':
+      return 'O login por E-mail/Senha ainda não está ativado no Firebase Console (Authentication → Sign-in method → E-mail/senha).';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'E-mail ou senha inválidos.';
+    case 'auth/email-already-in-use':
+      return 'Este e-mail já está cadastrado. Use a aba Entrar.';
+    case 'auth/weak-password':
+      return 'A senha deve ter pelo menos 6 caracteres.';
+    case 'auth/invalid-email':
+      return 'Informe um endereço de e-mail válido.';
+    case 'auth/too-many-requests':
+      return 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
+    case 'auth/network-request-failed':
+      return 'Sem conexão com a internet para autenticar.';
+    default:
+      return 'Não foi possível concluir a autenticação. Verifique os dados e tente novamente.';
+  }
 }
 
 testConnection();

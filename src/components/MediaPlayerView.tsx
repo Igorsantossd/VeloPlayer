@@ -27,9 +27,12 @@ import { fetchAuthorizedM3u, parseM3uText } from '../lib/m3uParser';
 import { isValidHttpUrl } from '../lib/validators';
 import { BrandLogo } from './BrandLogo';
 
+import type { DeviceIdentity } from '../lib/deviceIdentity';
+
 interface MediaPlayerViewProps {
   branding: WorkspaceBranding;
   savedPlaylists: SavedPlaylist[];
+  deviceIdentity?: DeviceIdentity;
   initialPlaylistUrl?: string | null;
   onConsumeInitialUrl?: () => void;
   guestMode?: boolean;
@@ -42,6 +45,7 @@ type ImportTab = 'url' | 'file' | 'manual';
 export function MediaPlayerView({
   branding,
   savedPlaylists,
+  deviceIdentity,
   initialPlaylistUrl,
   onConsumeInitialUrl,
   guestMode = false,
@@ -113,10 +117,14 @@ export function MediaPlayerView({
       setIsImportOpen(false);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao carregar playlist.';
+      const isHttpsMixed =
+        window.location.protocol === 'https:' && /^http:\/\//i.test(targetUrl.trim());
       setImportError(
-        msg.includes('Failed to fetch')
-          ? 'O servidor da lista bloqueou a leitura direta no navegador (CORS). Baixe o arquivo .m3u e importe pela aba "Arquivo local".'
-          : msg,
+        isHttpsMixed
+          ? 'Link HTTP bloqueado pelo navegador em página HTTPS (Mixed Content). Use o APK atualizado ou importe o arquivo .m3u local.'
+          : msg.includes('Failed to fetch')
+            ? 'O servidor da lista bloqueou a leitura direta (CORS). Baixe o arquivo .m3u e importe pela aba "Arquivo local".'
+            : msg,
       );
       setIsImportOpen(true);
     } finally {
@@ -150,12 +158,40 @@ export function MediaPlayerView({
     setPlaybackError('');
     setBuffering(true);
     const streamUrl = activeItem.url;
+    const isMixedContent =
+      window.location.protocol === 'https:' && /^http:\/\//i.test(streamUrl);
     const looksHls = /\.m3u8(\?|$)/i.test(streamUrl) || streamUrl.toLowerCase().includes('m3u8');
+
+    const tryNativePlayback = () => {
+      video.src = streamUrl;
+      video.load();
+      video
+        .play()
+        .then(() => {
+          setBuffering(false);
+          setIsPlaying(true);
+        })
+        .catch(() => {
+          setBuffering(false);
+          setIsPlaying(false);
+          if (isMixedContent) {
+            setPlaybackError(
+              'Fluxo HTTP bloqueado dentro de página HTTPS (Mixed Content). No APK atualizado o suporte HTTP está liberado.',
+            );
+          }
+        });
+    };
 
     if (looksHls && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: false,
         lowLatencyMode: false,
+        manifestLoadingMaxRetry: 3,
+        levelLoadingMaxRetry: 3,
+        fragLoadingMaxRetry: 4,
+        xhrSetup: (xhr) => {
+          xhr.withCredentials = false;
+        },
       });
       hlsRef.current = hls;
       hls.loadSource(streamUrl);
@@ -171,34 +207,34 @@ export function MediaPlayerView({
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
+          hls.destroy();
+          hlsRef.current = null;
+
+          // Attempt native WebView/browser HLS fallback before failing
+          if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            tryNativePlayback();
+            return;
+          }
+
           setBuffering(false);
           setIsPlaying(false);
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (isMixedContent) {
             setPlaybackError(
-              'Falha de rede ao abrir este fluxo. Verifique se a URL está online e permite reprodução no navegador (CORS).',
+              'Fluxo HTTP bloqueado em página HTTPS (Mixed Content). Use uma URL HTTPS ou abra no APK atualizado.',
+            );
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            setPlaybackError(
+              'Falha de rede ou bloqueio CORS ao abrir este m3u8. Confirme se o servidor está online e permite reprodução externa.',
             );
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             setPlaybackError('Erro de decodificação de mídia. Tente recarregar o fluxo.');
           } else {
             setPlaybackError('Não foi possível reproduzir este fluxo.');
           }
-          hls.destroy();
-          hlsRef.current = null;
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl') || !looksHls) {
-      video.src = streamUrl;
-      video.load();
-      video
-        .play()
-        .then(() => {
-          setBuffering(false);
-          setIsPlaying(true);
-        })
-        .catch(() => {
-          setBuffering(false);
-          setIsPlaying(false);
-        });
+      tryNativePlayback();
     } else {
       setBuffering(false);
       setPlaybackError('Seu navegador não oferece suporte nativo para este formato de stream.');
@@ -550,16 +586,23 @@ export function MediaPlayerView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-1">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400 px-1">
             <p className="max-w-2xl">
               {branding.disclaimerText ||
                 'Este reprodutor não fornece conteúdo pré-instalado. Use apenas listas próprias ou autorizadas.'}
             </p>
-            {branding.supportContact && (
-              <p className="font-medium text-slate-300 whitespace-nowrap">
-                Suporte: {branding.supportContact}
-              </p>
-            )}
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              {deviceIdentity && (
+                <span className="font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                  MAC {deviceIdentity.macAddress} · Chave {deviceIdentity.deviceKey}
+                </span>
+              )}
+              {branding.supportContact && (
+                <span className="font-medium text-slate-300 whitespace-nowrap">
+                  Suporte: {branding.supportContact}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   ListMusic,
@@ -7,12 +7,14 @@ import {
   Menu,
   MonitorPlay,
   Palette,
+  RefreshCw,
   Server,
   Tv,
   X,
 } from 'lucide-react';
 import { ACCENT_PRESETS, type NavSection } from './types';
-import { loginWithGoogle, logoutAccount } from './lib/firebase';
+import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
+import { getOrCreateDeviceIdentity } from './lib/deviceIdentity';
 import { useWorkspace } from './hooks/useWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthGate } from './components/AuthGate';
@@ -35,10 +37,13 @@ const NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] 
 
 function WorkspaceShell() {
   const workspace = useWorkspace();
+  const deviceIdentity = useMemo(() => getOrCreateDeviceIdentity(), []);
   const [section, setSection] = useState<NavSection>('overview');
-  const [guestMode, setGuestMode] = useState(false);
+  const [devicePlayerMode, setDevicePlayerMode] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingPlayerUrl, setPendingPlayerUrl] = useState<string | null>(null);
+  const [verifyFeedback, setVerifyFeedback] = useState('');
+  const [checkingVerify, setCheckingVerify] = useState(false);
 
   const accent = ACCENT_PRESETS[workspace.branding.accentColor] ?? ACCENT_PRESETS.amber;
 
@@ -59,14 +64,14 @@ function WorkspaceShell() {
     );
   }
 
-  // Signed-out guest local player view
-  if (!workspace.user && guestMode) {
+  // Device Player mode (works without login, displays auto-captured MAC & Key)
+  if ((!workspace.user || !workspace.emailVerified) && devicePlayerMode) {
     return (
       <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
         <header className="sticky top-0 z-30 h-14 px-4 md:px-8 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex items-center justify-between gap-4">
           <button
             type="button"
-            onClick={() => setGuestMode(false)}
+            onClick={() => setDevicePlayerMode(false)}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <BrandLogo appName={workspace.branding.appName} accentPrimary={accent.primary} size="sm" />
@@ -77,12 +82,12 @@ function WorkspaceShell() {
 
           <button
             type="button"
-            onClick={() => void loginWithGoogle()}
+            onClick={() => setDevicePlayerMode(false)}
             className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={{ backgroundColor: accent.primary }}
           >
             <LogIn className="w-3.5 h-3.5" />
-            Entrar no painel
+            Painel Admin
           </button>
         </header>
 
@@ -90,6 +95,7 @@ function WorkspaceShell() {
           <MediaPlayerView
             branding={workspace.branding}
             savedPlaylists={[]}
+            deviceIdentity={deviceIdentity}
             guestMode
           />
         </main>
@@ -98,28 +104,95 @@ function WorkspaceShell() {
   }
 
   if (!workspace.user) {
-    return <AuthGate onOpenGuestPlayer={() => setGuestMode(true)} />;
+    return (
+      <AuthGate
+        deviceIdentity={deviceIdentity}
+        onOpenDevicePlayer={() => setDevicePlayerMode(true)}
+      />
+    );
   }
 
   if (!workspace.emailVerified) {
+    const handleResend = async () => {
+      setVerifyFeedback('');
+      try {
+        await resendVerificationMail(workspace.user!);
+        setVerifyFeedback('E-mail de confirmação reenviado. Verifique sua caixa de entrada.');
+      } catch {
+        setVerifyFeedback('Aguarde alguns instantes antes de reenviar o e-mail.');
+      }
+    };
+
+    const handleRefreshVerification = async () => {
+      setCheckingVerify(true);
+      setVerifyFeedback('');
+      try {
+        await auth.currentUser?.reload();
+        await auth.currentUser?.getIdToken(true);
+        if (auth.currentUser?.emailVerified) {
+          window.location.reload();
+        } else {
+          setVerifyFeedback('E-mail ainda não confirmado. Clique no link enviado para sua caixa.');
+        }
+      } catch {
+        setVerifyFeedback('Não foi possível atualizar o status agora.');
+      } finally {
+        setCheckingVerify(false);
+      }
+    };
+
     return (
       <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-[#121620] border border-[#232A3B] rounded-xl p-7 text-center space-y-4">
           <h1 className="font-display text-xl font-semibold text-white">
-            Verificação de e-mail necessária
+            Confirme seu e-mail
           </h1>
           <p className="text-sm text-slate-400">
-            Sua conta Google precisa estar com o e-mail verificado para acessar e gerenciar seu
-            painel privado.
+            Enviamos um link de verificação para{' '}
+            <span className="text-slate-200 font-medium">{workspace.user.email}</span>. Confirme
+            para desbloquear o painel administrativo.
           </p>
-          <button
-            type="button"
-            onClick={() => void logoutAccount()}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-700 hover:bg-slate-600 rounded-lg cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sair
-          </button>
+
+          {verifyFeedback && (
+            <p className="text-xs text-amber-400" role="status">
+              {verifyFeedback}
+            </p>
+          )}
+
+          <div className="flex flex-col gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => void handleRefreshVerification()}
+              disabled={checkingVerify}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingVerify ? 'animate-spin' : ''}`} />
+              Já verifiquei, atualizar
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleResend()}
+              className="w-full px-4 py-2 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer"
+            >
+              Reenviar e-mail de verificação
+            </button>
+            <button
+              type="button"
+              onClick={() => setDevicePlayerMode(true)}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-200 bg-white/5 hover:bg-white/10 rounded-lg cursor-pointer"
+            >
+              <MonitorPlay className="w-3.5 h-3.5" />
+              Abrir Player
+            </button>
+            <button
+              type="button"
+              onClick={() => void logoutAccount()}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sair da conta
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -178,9 +251,12 @@ function WorkspaceShell() {
         <div className="p-4 border-t border-[#232A3B] space-y-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-slate-200 truncate">
-              {workspace.user.displayName || 'Operador'}
+              {workspace.user.displayName || 'Administrador'}
             </p>
             <p className="text-xs text-slate-500 truncate">{workspace.user.email}</p>
+            <p className="text-[11px] font-mono text-slate-500 mt-1 tabular-nums">
+              MAC {deviceIdentity.macAddress}
+            </p>
           </div>
           <button
             type="button"
@@ -264,6 +340,9 @@ function WorkspaceShell() {
               </nav>
               <div className="p-4 border-t border-[#232A3B] space-y-3">
                 <p className="text-xs text-slate-400 truncate">{workspace.user.email}</p>
+                <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  MAC {deviceIdentity.macAddress}
+                </p>
                 <button
                   type="button"
                   onClick={() => void logoutAccount()}
@@ -282,6 +361,7 @@ function WorkspaceShell() {
             <MediaPlayerView
               branding={workspace.branding}
               savedPlaylists={workspace.playlists}
+              deviceIdentity={deviceIdentity}
               initialPlaylistUrl={pendingPlayerUrl}
               onConsumeInitialUrl={() => setPendingPlayerUrl(null)}
             />
