@@ -63,20 +63,84 @@ jobs:
       - name: Install Capacitor Android packages
         run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 
-      - name: Add Android platform and sync
+      - name: Add Android platform, integrate ExoPlayer native player and sync
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
           echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
+
+          mkdir -p android/app/src/main/java/com/veloplayer/app
+          cp native-android/NativePlayerPlugin.java android/app/src/main/java/com/veloplayer/app/NativePlayerPlugin.java
+          cp native-android/NativePlayerActivity.java android/app/src/main/java/com/veloplayer/app/NativePlayerActivity.java
+
           node -e '
             const fs = require("fs");
-            const file = "android/app/src/main/AndroidManifest.xml";
-            let xml = fs.readFileSync(file, "utf8");
+
+            // 1. Register NativePlayerPlugin in MainActivity.java
+            const mainActivityFile = "android/app/src/main/java/com/veloplayer/app/MainActivity.java";
+            let mainJava = fs.readFileSync(mainActivityFile, "utf8");
+            if (!mainJava.includes("import android.os.Bundle;")) {
+              mainJava = mainJava.replace(
+                /^(package\s+[^;]+;\s*)/,
+                "$1\nimport android.os.Bundle;\n"
+              );
+            }
+            if (!mainJava.includes("registerPlugin(NativePlayerPlugin.class)")) {
+              if (/protected\s+void\s+onCreate\s*\(|public\s+void\s+onCreate\s*\(/.test(mainJava)) {
+                mainJava = mainJava.replace(
+                  /(super\.onCreate\s*\([^)]*\)\s*;)/,
+                  "registerPlugin(NativePlayerPlugin.class);\n        $1"
+                );
+              } else {
+                mainJava = mainJava.replace(
+                  /public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*\}/,
+                  `public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativePlayerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n}`
+                );
+                if (!mainJava.includes("registerPlugin(NativePlayerPlugin.class)")) {
+                  mainJava = mainJava.replace(
+                    /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)/,
+                    `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativePlayerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n`
+                  );
+                }
+              }
+              fs.writeFileSync(mainActivityFile, mainJava, "utf8");
+            }
+
+            // 2. Patch AndroidManifest.xml (cleartext + INTERNET + NativePlayerActivity)
+            const manifestFile = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestFile, "utf8");
+            if (!xml.includes("android.permission.INTERNET")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<uses-permission android:name="android.permission.INTERNET" />\n    <application$1`
+              );
+            }
             if (!xml.includes("android:usesCleartextTraffic")) {
-              xml = xml.replace(/<application(\s|>)/, "<application android:usesCleartextTraffic=\"true\"$1");
-              fs.writeFileSync(file, xml, "utf8");
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:usesCleartextTraffic="true"$1`
+              );
+            }
+            if (!xml.includes(".NativePlayerActivity")) {
+              const activityTag = `        <activity\n            android:name=".NativePlayerActivity"\n            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"\n            android:exported="false"\n            android:screenOrientation="sensor"\n            android:theme="@style/Theme.AppCompat.NoActionBar" />\n`;
+              xml = xml.replace(/<\/application>/, `${activityTag}    </application>`);
+            }
+            fs.writeFileSync(manifestFile, xml, "utf8");
+
+            // 3. Add AndroidX Media3 ExoPlayer dependencies to android/app/build.gradle
+            const appGradleFile = "android/app/build.gradle";
+            let gradle = fs.readFileSync(appGradleFile, "utf8");
+            if (!gradle.includes("androidx.media3:media3-exoplayer")) {
+              const media3Deps = [
+                "    implementation \"androidx.media3:media3-exoplayer:1.4.1\"",
+                "    implementation \"androidx.media3:media3-exoplayer-hls:1.4.1\"",
+                "    implementation \"androidx.media3:media3-ui:1.4.1\"",
+                "    implementation \"androidx.media3:media3-datasource:1.4.1\"",
+              ].join("\n");
+              gradle = gradle.replace(/dependencies\s*\{/, `dependencies {\n${media3Deps}`);
+              fs.writeFileSync(appGradleFile, gradle, "utf8");
             }
           '
 

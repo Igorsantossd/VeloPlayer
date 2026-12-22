@@ -23,6 +23,7 @@ import {
   type WorkspaceBranding,
 } from '../types';
 import { fetchAuthorizedM3u, parseM3uText } from '../lib/m3uParser';
+import { isNativeExoPlayerAvailable, playWithNativeExoPlayer } from '../lib/nativePlayer';
 import { isValidHttpUrl } from '../lib/validators';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
 import { BrandLogo } from './BrandLogo';
@@ -86,10 +87,35 @@ export function MediaPlayerView({
   const [reloadTick, setReloadTick] = useState(0);
   const [backdropFailed, setBackdropFailed] = useState(false);
 
+  const nativePlayerAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
+  const [nativeAutoOpen, setNativeAutoOpen] = useState(true);
+  const [nativeLaunching, setNativeLaunching] = useState(false);
+  const [nativeError, setNativeError] = useState('');
+  const lastAutoLaunchRef = useRef<string | null>(null);
+
   const activeItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? null,
     [items, selectedId],
   );
+
+  const openInNativePlayer = async (item: PlaylistItem) => {
+    setNativeError('');
+    setNativeLaunching(true);
+    try {
+      await playWithNativeExoPlayer({
+        url: item.url,
+        title: item.name,
+        group: item.group,
+        coverFit,
+      });
+    } catch (err) {
+      setNativeError(
+        err instanceof Error ? err.message : 'Não foi possível abrir o player nativo.',
+      );
+    } finally {
+      setNativeLaunching(false);
+    }
+  };
 
   useEffect(() => {
     setBackdropFailed(false);
@@ -139,6 +165,20 @@ export function MediaPlayerView({
   }, [initialPlaylistUrl]);
 
   useEffect(() => {
+    if (nativePlayerAvailable) {
+      if (!activeItem) {
+        lastAutoLaunchRef.current = null;
+        setNativeError('');
+        return;
+      }
+      const launchKey = `${activeItem.id}:${reloadTick}`;
+      if (nativeAutoOpen && lastAutoLaunchRef.current !== launchKey) {
+        lastAutoLaunchRef.current = launchKey;
+        void openInNativePlayer(activeItem);
+      }
+      return;
+    }
+
     const video = videoRef.current;
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -239,7 +279,7 @@ export function MediaPlayerView({
         hlsRef.current = null;
       }
     };
-  }, [activeItem, reloadTick]);
+  }, [activeItem, reloadTick, nativePlayerAvailable]);
 
   const groups = useMemo(() => {
     const unique = new Set<string>();
@@ -379,6 +419,62 @@ export function MediaPlayerView({
             className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#07090D] border border-[#232A3B]"
           >
             {activeItem ? (
+              nativePlayerAvailable ? (
+                <div
+                  className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center"
+                  style={{
+                    background: `radial-gradient(circle at 25% 25%, ${accent.soft}, transparent 55%), radial-gradient(circle at 80% 80%, rgba(30,41,59,0.5), transparent 55%), #07090D`,
+                  }}
+                >
+                  <div className="max-w-md space-y-4">
+                    <p className="text-xs font-medium text-emerald-400">
+                      Reprodutor nativo Android · ExoPlayer (Media3)
+                    </p>
+                    <div>
+                      <h2 className="font-display text-xl font-semibold text-white truncate">
+                        {activeItem.name}
+                      </h2>
+                      <p className="text-sm text-slate-400 mt-1">{activeItem.group}</p>
+                    </div>
+
+                    {nativeError && (
+                      <p className="text-xs text-rose-400 leading-relaxed" role="alert">
+                        {nativeError}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        disabled={nativeLaunching}
+                        onClick={() => void openInNativePlayer(activeItem)}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer"
+                        style={{ backgroundColor: accent.primary }}
+                      >
+                        <Play className="w-4 h-4" />
+                        {nativeLaunching ? 'Abrindo...' : 'Abrir no Player Nativo'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCoverFit((v) => !v)}
+                        className="px-4 py-2.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-lg cursor-pointer"
+                      >
+                        Tela: {coverFit ? 'Preencher' : 'Ajustar'}
+                      </button>
+                    </div>
+
+                    <label className="inline-flex items-center justify-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={nativeAutoOpen}
+                        onChange={(e) => setNativeAutoOpen(e.target.checked)}
+                        className="rounded border-slate-600 bg-[#0B0E14]"
+                      />
+                      Abrir automaticamente ao tocar em um item
+                    </label>
+                  </div>
+                </div>
+              ) : (
               <>
                 <video
                   ref={videoRef}
@@ -495,6 +591,7 @@ export function MediaPlayerView({
                   </div>
                 </div>
               </>
+              )
             ) : (
               <div
                 className="relative w-full h-full flex items-center justify-center p-6 text-center"
@@ -649,7 +746,13 @@ export function MediaPlayerView({
                   >
                     <button
                       type="button"
-                      onClick={() => setSelectedId(item.id)}
+                      onClick={() => {
+                        if (nativePlayerAvailable && isSelected && nativeAutoOpen) {
+                          void openInNativePlayer(item);
+                          return;
+                        }
+                        setSelectedId(item.id);
+                      }}
                       className="flex-1 min-w-0 text-left flex items-center gap-3 cursor-pointer"
                     >
                       <div
