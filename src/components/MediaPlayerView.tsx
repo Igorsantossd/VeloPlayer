@@ -75,6 +75,16 @@ function getItemSection(item: PlaylistItem): MediaSection {
   return item.section ?? classifyPlaylistItem(item);
 }
 
+type StreamQualityTag = '4K' | 'FHD' | 'HD' | null;
+
+function detectStreamQuality(name: string): StreamQualityTag {
+  const upper = name.toUpperCase();
+  if (/(^|[^A-Z0-9])(4K|UHD|2160P)([^A-Z0-9]|$)/.test(upper)) return '4K';
+  if (/(^|[^A-Z0-9])(FHD|1080P|FULL\s?HD)([^A-Z0-9]|$)/.test(upper)) return 'FHD';
+  if (/(^|[^A-Z0-9])(HD|720P)([^A-Z0-9]|$)/.test(upper)) return 'HD';
+  return null;
+}
+
 function getInitials(name: string): string {
   const words = name
     .replace(/[^a-zA-Z0-9À-ÿ\s]/g, ' ')
@@ -92,11 +102,15 @@ function MediaArtwork({
   name,
   isPoster,
   accentSoft,
+  accentText,
+  quality,
 }: {
   logo?: string;
   name: string;
   isPoster: boolean;
   accentSoft: string;
+  accentText: string;
+  quality: StreamQualityTag;
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -108,13 +122,28 @@ function MediaArtwork({
 
   return (
     <div
-      className={`relative w-full overflow-hidden bg-[#07090D] flex items-center justify-center ${
-        isPoster ? 'aspect-[2/3]' : 'aspect-[16/10]'
+      className={`relative w-full overflow-hidden flex items-center justify-center ${
+        isPoster ? 'aspect-[2/3]' : 'aspect-[16/9]'
       }`}
       style={{
-        background: `radial-gradient(circle at 30% 25%, ${accentSoft}, transparent 68%), #07090D`,
+        background: `radial-gradient(circle at 22% 15%, ${accentSoft}, transparent 62%), linear-gradient(160deg, #111726 0%, #070A11 100%)`,
       }}
     >
+      {/* Subtle architectural scanline/grid sheen for futuristic broadcast depth */}
+      <div
+        className="absolute inset-0 opacity-[0.06] pointer-events-none"
+        style={{
+          backgroundImage:
+            'linear-gradient(to right, rgba(255,255,255,0.45) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.45) 1px, transparent 1px)',
+          backgroundSize: '20px 20px',
+        }}
+        aria-hidden="true"
+      />
+      <div
+        className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-[#06090F] via-[#06090F]/25 to-transparent pointer-events-none"
+        aria-hidden="true"
+      />
+
       {showImg ? (
         <img
           src={logo}
@@ -122,13 +151,27 @@ function MediaArtwork({
           loading="lazy"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className={`w-full h-full ${
+          className={`relative z-10 w-full h-full transition-transform duration-200 group-hover:scale-[1.04] ${
             isPoster ? 'object-cover' : 'object-contain p-2.5 sm:p-3'
           }`}
         />
       ) : (
-        <span className="font-display text-lg sm:text-xl font-bold text-slate-400 tracking-wide select-none">
-          {getInitials(name)}
+        <div className="relative z-10 flex flex-col items-center justify-center gap-1 select-none px-2">
+          <span
+            className="font-display text-xl sm:text-2xl font-bold tracking-wider"
+            style={{ color: '#E2E8F0' }}
+          >
+            {getInitials(name)}
+          </span>
+        </div>
+      )}
+
+      {quality && (
+        <span
+          className="absolute bottom-1.5 left-2 z-20 font-mono text-[10px] font-bold tracking-wider leading-none pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+          style={{ color: quality === '4K' ? accentText : '#CBD5E1' }}
+        >
+          {quality}
         </span>
       )}
     </div>
@@ -166,6 +209,7 @@ export function MediaPlayerView({
   );
   const [announcementsOpen, setAnnouncementsOpen] = useState(false);
   const [clockNow, setClockNow] = useState(() => new Date());
+  const [only4k, setOnly4k] = useState(false);
 
   const [items, setItems] = useState<PlaylistItem[]>([]);
   const [sourceLabel, setSourceLabel] = useState('');
@@ -535,6 +579,15 @@ export function MediaPlayerView({
     return [{ name: 'Todas', count: tabItems.length }, ...sorted.map(([name, count]) => ({ name, count }))];
   }, [tabItems]);
 
+  // Real 4K / UHD count in the active tab
+  const fourKCount = useMemo(() => {
+    let total = 0;
+    for (const item of tabItems) {
+      if (detectStreamQuality(item.name) === '4K') total++;
+    }
+    return total;
+  }, [tabItems]);
+
   // Final filtered list
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -542,14 +595,17 @@ export function MediaPlayerView({
       if (selectedGroup !== 'Todas' && (item.group || 'Geral') !== selectedGroup) {
         return false;
       }
+      if (only4k && detectStreamQuality(item.name) !== '4K') {
+        return false;
+      }
       if (!q) return true;
       return item.name.toLowerCase().includes(q) || (item.group || '').toLowerCase().includes(q);
     });
-  }, [tabItems, selectedGroup, search]);
+  }, [tabItems, selectedGroup, search, only4k]);
 
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE_ITEMS);
-  }, [activeTab, selectedGroup, search]);
+  }, [activeTab, selectedGroup, search, only4k]);
 
   const displayedItems = useMemo(
     () => filteredItems.slice(0, visibleCount),
@@ -560,6 +616,7 @@ export function MediaPlayerView({
     setActiveTab(tab);
     setSelectedGroup('Todas');
     setSearch('');
+    setOnly4k(false);
   };
 
   const handleCardSelect = (item: PlaylistItem) => {
@@ -652,7 +709,13 @@ export function MediaPlayerView({
   };
 
   return (
-    <div className={kioskMode ? 'flex-1 flex flex-col gap-3 min-h-0' : 'space-y-4 sm:space-y-5'}>
+    <div
+      className={
+        kioskMode
+          ? 'flex-1 min-h-0 overflow-hidden flex flex-col gap-2'
+          : 'space-y-4 sm:space-y-5'
+      }
+    >
       {!kioskMode && (
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="min-w-0">
@@ -997,10 +1060,10 @@ export function MediaPlayerView({
         </div>
       ) : (
         <>
-          {/* Top catalog bar: Optional Back to Hub + Ao vivo | Filmes | Séries | Favoritos + Search + Avisos/Reload */}
-          <div className="bg-[#121620] border border-[#232A3B] rounded-xl p-2 sm:p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+          {/* Unified futuristic command toolbar: Back + Tabs + 4K filter + Search + Reload */}
+          <div className="shrink-0 bg-[#0B0F19]/85 backdrop-blur-md border border-white/[0.08] rounded-xl px-2 py-1.5 flex items-center justify-between gap-2 overflow-x-auto">
             <div
-              className="flex items-center gap-1 overflow-x-auto pb-0.5 md:pb-0"
+              className="flex items-center gap-1 shrink-0"
               role="tablist"
               aria-label="Seções de mídia"
             >
@@ -1008,10 +1071,10 @@ export function MediaPlayerView({
                 <button
                   type="button"
                   onClick={() => setViewMode('hub')}
-                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer mr-1"
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] rounded-lg whitespace-nowrap shrink-0 cursor-pointer mr-1 transition-colors"
                 >
-                  <ArrowLeft className="w-4 h-4 shrink-0" />
-                  <span>Início</span>
+                  <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Início</span>
                 </button>
               )}
 
@@ -1024,16 +1087,23 @@ export function MediaPlayerView({
                     role="tab"
                     aria-selected={active}
                     onClick={() => handleSelectTab(key)}
-                    className={`min-h-[42px] inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      active ? 'text-white' : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
+                    className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                      active ? 'text-white' : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.05]'
                     }`}
-                    style={active ? { backgroundColor: accent.primary } : undefined}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: accent.primary,
+                            boxShadow: `0 0 18px ${accent.soft}`,
+                          }
+                        : undefined
+                    }
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{label}</span>
                     {items.length > 0 && (
                       <span
-                        className={`text-[11px] font-mono tabular-nums ${
+                        className={`hidden md:inline text-[11px] font-mono tabular-nums ${
                           active ? 'text-white/85' : 'text-slate-500'
                         }`}
                       >
@@ -1043,25 +1113,43 @@ export function MediaPlayerView({
                   </button>
                 );
               })}
+
+              {fourKCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOnly4k((v) => !v)}
+                  aria-pressed={only4k}
+                  title="Filtrar transmissões em 4K / UHD"
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono font-bold rounded-lg border whitespace-nowrap shrink-0 cursor-pointer transition-all ml-0.5 ${
+                    only4k
+                      ? 'text-white'
+                      : 'text-slate-300 bg-white/[0.03] border-white/[0.1] hover:border-white/25'
+                  }`}
+                  style={
+                    only4k
+                      ? {
+                          backgroundColor: accent.soft,
+                          borderColor: accent.primary,
+                          color: accent.text,
+                        }
+                      : undefined
+                  }
+                >
+                  <span>4K</span>
+                  <span className="text-[10px] opacity-80 tabular-nums">{fourKCount}</span>
+                </button>
+              )}
             </div>
 
-            <div className="flex items-center gap-2 w-full md:w-auto md:min-w-[260px] lg:min-w-[320px]">
+            <div className="flex items-center gap-1.5 min-w-[150px] sm:min-w-[200px] md:min-w-[260px] flex-1 max-w-xs ml-auto">
               <div className="relative flex-1 min-w-0">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder={`Buscar em ${
-                    activeTab === 'live'
-                      ? 'Ao vivo'
-                      : activeTab === 'movies'
-                        ? 'Filmes'
-                        : activeTab === 'series'
-                          ? 'Séries'
-                          : 'Favoritos'
-                  }...`}
-                  className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                  placeholder="Buscar canal, filme..."
+                  className="w-full min-h-[36px] bg-[#06090F]/90 border border-white/[0.09] focus:border-white/30 rounded-lg pl-8 pr-2.5 py-1 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
               </div>
 
@@ -1072,131 +1160,146 @@ export function MediaPlayerView({
                   disabled={importLoading}
                   title="Recarregar lista"
                   aria-label="Recarregar lista"
-                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center text-slate-200 bg-[#06090F]/90 border border-white/[0.09] hover:border-white/25 rounded-lg disabled:opacity-60 cursor-pointer shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${importLoading ? 'animate-spin' : ''}`} />
-                  <span className="hidden sm:inline">Recarregar</span>
                 </button>
               )}
             </div>
           </div>
 
-      {/* Main split view: Left Categories + Right Grid (and inline Player when active) */}
-      <div
-        className={`flex flex-col sm:flex-row gap-3 sm:gap-4 items-stretch ${
-          kioskMode ? 'flex-1 min-h-0' : ''
-        }`}
-      >
-        {/* LEFT SIDE: Categories sidebar */}
-        <aside
-          className={`bg-[#121620] border border-[#232A3B] rounded-xl flex flex-col shrink-0 sm:w-44 md:w-52 lg:w-60 ${
-            kioskMode ? 'sm:max-h-[calc(100dvh-165px)]' : 'sm:max-h-[680px]'
-          }`}
-          aria-label="Categorias"
-        >
-          <div className="hidden sm:flex items-center justify-between px-3.5 py-2.5 border-b border-[#232A3B] shrink-0">
-            <h2 className="font-display text-xs font-semibold text-slate-200 tracking-wide">
-              Categorias
-            </h2>
-            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-              {Math.max(0, categories.length - 1)}
-            </span>
-          </div>
-
-          <div className="flex sm:flex-col overflow-x-auto sm:overflow-x-hidden sm:overflow-y-auto p-1.5 sm:p-2 gap-1">
-            {categories.map((cat) => {
-              const active = selectedGroup === cat.name;
-              return (
-                <button
-                  key={cat.name}
-                  type="button"
-                  onClick={() => setSelectedGroup(cat.name)}
-                  className={`min-h-[40px] sm:w-full flex items-center justify-between gap-2 px-3 py-2 text-xs rounded-lg whitespace-nowrap sm:whitespace-normal text-left shrink-0 cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[#1D2433] text-white font-semibold border border-[#364159]'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.03] border border-transparent'
-                  }`}
-                  style={
-                    active
-                      ? { borderColor: accent.border, color: '#FFFFFF' }
-                      : undefined
-                  }
-                >
-                  <span className="truncate">{cat.name}</span>
-                  <span
-                    className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                      active ? 'font-semibold' : 'text-slate-500'
-                    }`}
-                    style={active ? { color: accent.text } : undefined}
-                  >
-                    {cat.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
-
-        {/* RIGHT SIDE: Optional active player panel + Channel / Movie / Series Grid */}
-        <section
-          className={`flex-1 min-w-0 flex flex-col gap-3 ${
-            kioskMode ? 'sm:max-h-[calc(100dvh-165px)]' : ''
-          }`}
-        >
-          {/* Active item bar (Native APK) OR inline video player (Browser preview) */}
-          {activeItem && nativePlayerAvailable && (
-            <div className="bg-[#121620] border border-[#232A3B] rounded-xl p-3 sm:px-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] text-emerald-400 font-medium">
-                  Reprodutor nativo Android · ExoPlayer
-                </p>
-                <p className="text-sm font-semibold text-white truncate">{activeItem.name}</p>
-                <p className="text-xs text-slate-400 truncate">{activeItem.group}</p>
-                {nativeError && (
-                  <p className="text-xs text-rose-400 mt-1 leading-relaxed" role="alert">
-                    {nativeError}
-                  </p>
-                )}
+          {/* Edge-to-edge futuristic split stage: Left Categories | Right Media Grid */}
+          <div
+            className={`flex flex-col sm:flex-row items-stretch rounded-xl border border-white/[0.08] bg-[#0A0E17]/75 overflow-hidden ${
+              kioskMode ? 'flex-1 min-h-0' : 'sm:h-[680px]'
+            }`}
+          >
+            {/* LEFT SIDE: Sleek hairline-separated Categories sidebar */}
+            <aside
+              className="flex flex-col shrink-0 sm:w-44 md:w-52 lg:w-60 border-b sm:border-b-0 sm:border-r border-white/[0.07] bg-[#070A12]/80 min-h-0"
+              aria-label="Categorias"
+            >
+              <div className="hidden sm:flex items-center justify-between px-3 py-2 border-b border-white/[0.06] shrink-0">
+                <h2 className="font-display text-[11px] font-semibold text-slate-300 tracking-wide">
+                  Categorias
+                </h2>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {Math.max(0, categories.length - 1)}
+                </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={nativeLaunching}
-                  onClick={() => void openInNativePlayer(activeItem)}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                  style={{ backgroundColor: accent.primary }}
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  {nativeLaunching ? 'Abrindo...' : 'Reproduzir'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCoverFit((v) => !v)}
-                  className="min-h-[40px] px-3 py-2 text-xs font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer whitespace-nowrap"
-                >
-                  Tela: {coverFit ? 'Preencher' : 'Ajustar'}
-                </button>
-                <label className="hidden lg:inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={nativeAutoOpen}
-                    onChange={(e) => setNativeAutoOpen(e.target.checked)}
-                    className="rounded border-slate-600 bg-[#0B0E14]"
-                  />
-                  Abrir ao tocar
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(null)}
-                  aria-label="Fechar barra de reprodução"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+              <div className="flex sm:flex-col overflow-x-auto sm:overflow-x-hidden sm:overflow-y-auto p-1.5 gap-1 min-h-0">
+                {categories.map((cat) => {
+                  const active = selectedGroup === cat.name;
+                  return (
+                    <button
+                      key={cat.name}
+                      type="button"
+                      onClick={() => setSelectedGroup(cat.name)}
+                      className={`min-h-[38px] sm:w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg whitespace-nowrap sm:whitespace-normal text-left shrink-0 cursor-pointer transition-colors border ${
+                        active
+                          ? 'text-white font-semibold'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] border-transparent'
+                      }`}
+                      style={
+                        active
+                          ? {
+                              background: `linear-gradient(90deg, ${accent.soft}, rgba(255,255,255,0.03))`,
+                              borderColor: accent.border,
+                            }
+                          : undefined
+                      }
+                    >
+                      <span className="truncate">{cat.name}</span>
+                      <span
+                        className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                          active ? 'font-semibold' : 'text-slate-500'
+                        }`}
+                        style={active ? { color: accent.text } : undefined}
+                      >
+                        {cat.count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-            </div>
-          )}
+            </aside>
+
+            {/* RIGHT SIDE: Slim active stream bar + scrollable grid stage */}
+            <section className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col">
+              {/* Ultra-compact floating stream bar for Native ExoPlayer APK */}
+              {activeItem && nativePlayerAvailable && (
+                <div
+                  className="shrink-0 px-3 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2.5"
+                  style={{
+                    background: `linear-gradient(90deg, ${accent.soft}, rgba(10,14,23,0.95) 55%)`,
+                  }}
+                >
+                  <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                          {activeItem.name}
+                        </p>
+                        {detectStreamQuality(activeItem.name) && (
+                          <span
+                            className="font-mono text-[10px] font-bold shrink-0"
+                            style={{ color: accent.text }}
+                          >
+                            {detectStreamQuality(activeItem.name)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {activeItem.group}
+                        {nativeError ? (
+                          <span className="text-rose-400 ml-2">{nativeError}</span>
+                        ) : null}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={nativeLaunching}
+                      onClick={() => void openInNativePlayer(activeItem)}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                      style={{
+                        backgroundColor: accent.primary,
+                        boxShadow: `0 0 18px ${accent.soft}`,
+                      }}
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      {nativeLaunching ? 'Abrindo...' : 'Reproduzir'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCoverFit((v) => !v)}
+                      className="hidden sm:inline-flex min-h-[36px] items-center px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-white/[0.06] border border-white/[0.1] hover:border-white/25 rounded-lg cursor-pointer whitespace-nowrap"
+                    >
+                      {coverFit ? 'Preencher' : 'Ajustar'}
+                    </button>
+                    <label className="hidden xl:inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer whitespace-nowrap ml-1">
+                      <input
+                        type="checkbox"
+                        checked={nativeAutoOpen}
+                        onChange={(e) => setNativeAutoOpen(e.target.checked)}
+                        className="rounded border-slate-600 bg-[#06090F]"
+                      />
+                      Auto
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(null)}
+                      aria-label="Fechar barra de reprodução"
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
 
           {activeItem && !nativePlayerAvailable && (
             <div className="shrink-0 space-y-2">
@@ -1337,9 +1440,9 @@ export function MediaPlayerView({
             </div>
           )}
 
-          {/* Grid container */}
-          <div className="flex-1 min-h-[260px] bg-[#121620] border border-[#232A3B] rounded-xl flex flex-col overflow-hidden">
-            <div className="px-3.5 py-2.5 border-b border-[#232A3B] flex items-center justify-between gap-2 shrink-0">
+          {/* Grid container (flat hairline, zero nested card clutter) */}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="px-3 py-1.5 border-b border-white/[0.06] flex items-center justify-between gap-2 shrink-0 bg-[#080C14]/70">
               <div className="min-w-0 flex items-center gap-2 text-xs text-slate-400">
                 <span className="font-semibold text-slate-100 truncate">
                   {selectedGroup === 'Todas'
@@ -1358,23 +1461,23 @@ export function MediaPlayerView({
                 <span className="font-mono tabular-nums whitespace-nowrap">
                   {filteredItems.length} {filteredItems.length === 1 ? 'item' : 'itens'}
                 </span>
-                {sourceLabel && (
+                {only4k && (
                   <>
-                    <span aria-hidden="true" className="hidden md:inline text-slate-600">
+                    <span aria-hidden="true" className="text-slate-600">
                       ·
                     </span>
-                    <span className="hidden md:inline truncate">{sourceLabel}</span>
+                    <span className="font-mono font-semibold" style={{ color: accent.text }}>
+                      Filtro 4K
+                    </span>
                   </>
                 )}
               </div>
-              {guestMode && (
-                <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
-                  Modo local
-                </span>
-              )}
+              <span className="hidden sm:inline text-[11px] font-mono text-slate-400 whitespace-nowrap shrink-0">
+                {guestMode ? 'Modo local' : 'Prioridade 4K/UHD'}
+              </span>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+            <div className="flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-3">
               {importLoading ? (
                 <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center gap-2.5">
                   <RefreshCw className="w-6 h-6 animate-spin" style={{ color: accent.text }} />
@@ -1579,25 +1682,35 @@ export function MediaPlayerView({
                     </div>
                   ) : (
                     <div
-                      className={`grid gap-2.5 sm:gap-3 ${
+                      className={`grid gap-2 sm:gap-2.5 ${
                         isPosterTab
-                          ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-                          : 'grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
+                          ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7'
+                          : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
                       }`}
                     >
                       {displayedItems.map((item) => {
                         const isSelected = item.id === selectedId;
                         const isFav = favoritesSet.has(item.url);
+                        const quality = detectStreamQuality(item.name);
                         const cardIsPoster =
                           isPosterTab ||
                           (activeTab === 'favorites' && getItemSection(item) !== 'live');
                         return (
                           <div
                             key={item.id}
-                            className={`group relative rounded-xl bg-[#0B0E14] border overflow-hidden transition-colors flex flex-col ${
-                              isSelected ? 'bg-[#171E2E]' : 'border-[#232A3B] hover:border-slate-500'
+                            className={`group relative rounded-xl border overflow-hidden transition-all duration-150 flex flex-col hover:-translate-y-0.5 ${
+                              isSelected
+                                ? 'bg-[#121A2B]'
+                                : 'bg-[#090D16] border-white/[0.08] hover:border-white/25'
                             }`}
-                            style={isSelected ? { borderColor: accent.primary } : undefined}
+                            style={
+                              isSelected
+                                ? {
+                                    borderColor: accent.primary,
+                                    boxShadow: `0 0 22px ${accent.soft}`,
+                                  }
+                                : undefined
+                            }
                           >
                             <button
                               type="button"
@@ -1609,9 +1722,11 @@ export function MediaPlayerView({
                                 name={item.name}
                                 isPoster={cardIsPoster}
                                 accentSoft={accent.soft}
+                                accentText={accent.text}
+                                quality={quality}
                               />
-                              <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-1 min-w-0">
-                                <p className="text-xs sm:text-sm font-medium text-slate-100 line-clamp-2 leading-snug">
+                              <div className="px-2.5 py-2 flex-1 flex flex-col justify-between gap-0.5 min-w-0">
+                                <p className="text-xs font-semibold text-slate-100 line-clamp-1 leading-snug">
                                   {item.name}
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate">{item.group}</p>
@@ -1629,11 +1744,11 @@ export function MediaPlayerView({
                                 );
                               }}
                               aria-label={isFav ? 'Remover dos favoritos' : 'Favoritar'}
-                              className={`absolute top-1.5 right-1.5 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-[#07090D]/75 hover:bg-[#07090D]/95 cursor-pointer ${
+                              className={`absolute top-1.5 right-1.5 z-20 min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg bg-[#06090F]/75 hover:bg-[#06090F]/95 backdrop-blur-sm cursor-pointer ${
                                 isFav ? 'text-rose-400' : 'text-slate-300 hover:text-white'
                               }`}
                             >
-                              <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+                              <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
                             </button>
                           </div>
                         );
@@ -1642,11 +1757,11 @@ export function MediaPlayerView({
                   )}
 
                   {filteredItems.length > displayedItems.length && (
-                    <div className="pt-4">
+                    <div className="pt-3.5">
                       <button
                         type="button"
                         onClick={() => setVisibleCount((prev) => prev + INITIAL_VISIBLE_ITEMS)}
-                        className="w-full min-h-[44px] py-2.5 text-xs font-medium text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer tabular-nums"
+                        className="w-full min-h-[42px] py-2 text-xs font-medium text-slate-200 bg-white/[0.04] border border-white/[0.1] hover:border-white/25 rounded-lg cursor-pointer tabular-nums"
                       >
                         Mostrar mais ({filteredItems.length - displayedItems.length} restantes)
                       </button>
@@ -1661,25 +1776,27 @@ export function MediaPlayerView({
         </>
       )}
 
-      {/* Footer metadata */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] sm:text-xs text-slate-400 px-1">
-        <p className="max-w-2xl">
-          {branding.disclaimerText ||
-            'Este reprodutor não fornece conteúdo pré-instalado. Use apenas listas próprias ou autorizadas.'}
-        </p>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          {deviceIdentity && (
-            <span className="font-mono text-slate-300 tabular-nums break-all sm:break-normal">
-              MAC {deviceIdentity.macAddress} · Chave {deviceIdentity.deviceKey}
-            </span>
-          )}
-          {branding.supportContact && (
-            <span className="font-medium text-slate-300 break-words">
-              Suporte: {branding.supportContact}
-            </span>
-          )}
+      {/* Footer metadata (hidden inside APK kiosk catalog so cards never collide on short screens) */}
+      {!kioskMode && (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] sm:text-xs text-slate-400 px-1">
+          <p className="max-w-2xl">
+            {branding.disclaimerText ||
+              'Este reprodutor não fornece conteúdo pré-instalado. Use apenas listas próprias ou autorizadas.'}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {deviceIdentity && (
+              <span className="font-mono text-slate-300 tabular-nums break-all sm:break-normal">
+                MAC {deviceIdentity.macAddress} · Chave {deviceIdentity.deviceKey}
+              </span>
+            )}
+            {branding.supportContact && (
+              <span className="font-medium text-slate-300 break-words">
+                Suporte: {branding.supportContact}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Import Modal (Web Preview) */}
       {isImportOpen && (

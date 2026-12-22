@@ -293,10 +293,15 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   }
 
   return (
-    <div className="min-h-[100dvh] bg-[#0B0E14] text-slate-100 flex flex-col">
-      <header className="sticky top-0 z-30 pt-safe px-safe border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md">
-        <div className="min-h-[52px] px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 whitespace-nowrap min-w-0">
+    <div
+      className="h-[100dvh] w-full overflow-hidden bg-[#06080D] text-slate-100 flex flex-col"
+      style={{
+        backgroundImage: `radial-gradient(circle at 12% 0%, ${accent.soft}, transparent 38%), radial-gradient(circle at 88% 100%, rgba(15, 23, 42, 0.55), transparent 45%)`,
+      }}
+    >
+      <header className="shrink-0 z-30 pt-safe px-safe border-b border-white/[0.08] bg-[#06080D]/90 backdrop-blur-xl">
+        <div className="min-h-[46px] px-3 sm:px-5 py-1 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 whitespace-nowrap min-w-0">
             <BrandLogo
               logoUrl={branding.logoUrl}
               appName={branding.appName}
@@ -306,25 +311,25 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             <span className="font-display text-sm sm:text-base font-bold tracking-tight text-white truncate">
               {branding.appName}
             </span>
-            <span className="hidden sm:inline text-xs text-slate-600" aria-hidden="true">
+            <span className="hidden lg:inline text-xs text-slate-600" aria-hidden="true">
               ·
             </span>
-            <span className="hidden sm:inline text-xs font-medium text-emerald-400 whitespace-nowrap tabular-nums">
+            <span className="hidden lg:inline text-xs font-medium text-emerald-400 whitespace-nowrap tabular-nums">
               Ativo até {formatIsoPtBr(syncedConfig!.expiresAt)}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setAnnouncementsTrigger((n) => n + 1)}
               title="Avisos e comunicados"
               aria-label="Avisos e comunicados"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-200 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] hover:border-white/20 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               style={hasActiveAnnouncement ? { borderColor: accent.border } : undefined}
             >
               <BellRing
-                className="w-4 h-4 shrink-0"
+                className="w-3.5 h-3.5 shrink-0"
                 style={hasActiveAnnouncement ? { color: accent.text } : undefined}
               />
               <span className="hidden sm:inline">Avisos</span>
@@ -340,15 +345,15 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
               }
               title={`Copiar MAC e Chave (${deviceIdentity.macAddress} · ${deviceIdentity.deviceKey})`}
               aria-label="Copiar MAC e Chave"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-mono text-slate-300 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-[11px] font-mono text-slate-300 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] hover:border-white/20 rounded-lg whitespace-nowrap shrink-0 cursor-pointer tabular-nums transition-colors"
             >
               <span className="hidden md:inline">
                 {deviceIdentity.macAddress} · {deviceIdentity.deviceKey}
               </span>
               {copiedField === 'both' ? (
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               ) : (
-                <Copy className="w-4 h-4 text-slate-400 shrink-0" />
+                <Copy className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               )}
             </button>
 
@@ -358,15 +363,15 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
               disabled={syncState === 'syncing'}
               title="Atualizar lista, layout e avisos"
               aria-label="Atualizar lista, layout e avisos"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-300 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg disabled:opacity-60 cursor-pointer shrink-0"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-300 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] hover:border-white/20 rounded-lg disabled:opacity-60 cursor-pointer shrink-0 transition-colors"
             >
-              <RefreshCw className={`w-4 h-4 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-2.5 sm:py-3 pb-safe px-safe flex flex-col">
+      <main className="flex-1 min-h-0 overflow-hidden w-full max-w-[1680px] mx-auto px-2.5 sm:px-4 py-2 pb-safe px-safe flex flex-col">
         {syncedConfig?.playlistUrl ? (
           <MediaPlayerView
             branding={branding}

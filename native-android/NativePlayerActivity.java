@@ -25,14 +25,17 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.AspectRatioFrameLayout;
@@ -95,6 +98,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     private LinearLayout topBar;
     private LinearLayout errorOverlay;
     private TextView errorMessageView;
+    private TextView subtitleView;
     private Button resizeButton;
     private Button retryButton;
 
@@ -357,15 +361,16 @@ public class NativePlayerActivity extends AppCompatActivity {
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleBox.addView(titleView);
 
-        if (streamGroup != null && !streamGroup.trim().isEmpty()) {
-            TextView groupView = new TextView(this);
-            groupView.setText(streamGroup);
-            groupView.setTextColor(Color.rgb(180, 190, 205));
-            groupView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            groupView.setMaxLines(1);
-            groupView.setEllipsize(TextUtils.TruncateAt.END);
-            titleBox.addView(groupView);
+        subtitleView = new TextView(this);
+        subtitleView.setText(streamGroup != null ? streamGroup : "");
+        subtitleView.setTextColor(Color.rgb(180, 190, 205));
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subtitleView.setMaxLines(1);
+        subtitleView.setEllipsize(TextUtils.TruncateAt.END);
+        if (streamGroup == null || streamGroup.trim().isEmpty()) {
+            subtitleView.setVisibility(View.GONE);
         }
+        titleBox.addView(subtitleView);
         topBar.addView(titleBox);
 
         resizeButton = makeActionButton(RESIZE_LABELS[resizeModeIndex], Color.argb(200, 18, 22, 32));
@@ -504,8 +509,23 @@ public class NativePlayerActivity extends AppCompatActivity {
         DefaultMediaSourceFactory mediaSourceFactory =
                 new DefaultMediaSourceFactory(httpFactory, extractorsFactory);
 
+        // Prefer maximum available quality up to true 4K UHD (3840x2160) with HEVC/H.264 priority
+        DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
+        trackSelector.setParameters(
+                trackSelector.buildUponParameters()
+                        .setMaxVideoSize(3840, 2160)
+                        .setPreferredVideoMimeTypes(MimeTypes.VIDEO_H265, MimeTypes.VIDEO_H264)
+                        .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                        .setAllowVideoNonSeamlessAdaptiveness(true)
+                        .setExceedVideoConstraintsIfNecessary(true)
+                        .setForceHighestSupportedBitrate(true)
+                        .build()
+        );
+
         player = new ExoPlayer.Builder(this)
+                .setTrackSelector(trackSelector)
                 .setMediaSourceFactory(mediaSourceFactory)
+                .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 .build();
 
         player.addListener(new Player.Listener() {
@@ -515,6 +535,29 @@ public class NativePlayerActivity extends AppCompatActivity {
                     probeGeneration++;
                     hideError();
                 }
+            }
+
+            @Override
+            public void onVideoSizeChanged(@NonNull VideoSize videoSize) {
+                if (subtitleView == null || videoSize.width <= 0 || videoSize.height <= 0) {
+                    return;
+                }
+                String tier = "";
+                if (videoSize.height >= 2000 || videoSize.width >= 3600) {
+                    tier = "4K";
+                } else if (videoSize.height >= 1000 || videoSize.width >= 1800) {
+                    tier = "FHD";
+                } else if (videoSize.height >= 700 || videoSize.width >= 1200) {
+                    tier = "HD";
+                } else {
+                    tier = "SD";
+                }
+                String resLabel = videoSize.width + "×" + videoSize.height + " (" + tier + ")";
+                String nextText = (streamGroup != null && !streamGroup.trim().isEmpty())
+                        ? streamGroup.trim() + " · " + resLabel
+                        : resLabel;
+                subtitleView.setText(nextText);
+                subtitleView.setVisibility(View.VISIBLE);
             }
 
             @Override
