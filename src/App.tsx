@@ -1,0 +1,351 @@
+import { useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  ListMusic,
+  LogIn,
+  LogOut,
+  Menu,
+  MonitorPlay,
+  Palette,
+  Server,
+  Tv,
+  X,
+} from 'lucide-react';
+import { ACCENT_PRESETS, type NavSection } from './types';
+import { loginWithGoogle, logoutAccount } from './lib/firebase';
+import { useWorkspace } from './hooks/useWorkspace';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthGate } from './components/AuthGate';
+import { BrandLogo } from './components/BrandLogo';
+import { MediaPlayerView } from './components/MediaPlayerView';
+import { OverviewView } from './components/OverviewView';
+import { DevicesView } from './components/DevicesView';
+import { ServersView } from './components/ServersView';
+import { PlaylistsView } from './components/PlaylistsView';
+import { BrandingView } from './components/BrandingView';
+
+const NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] = [
+  { key: 'player', label: 'Player', icon: MonitorPlay },
+  { key: 'overview', label: 'Visão geral', icon: LayoutDashboard },
+  { key: 'devices', label: 'Dispositivos', icon: Tv },
+  { key: 'servers', label: 'Servidores / DNS', icon: Server },
+  { key: 'playlists', label: 'Playlists', icon: ListMusic },
+  { key: 'branding', label: 'Marca', icon: Palette },
+];
+
+function WorkspaceShell() {
+  const workspace = useWorkspace();
+  const [section, setSection] = useState<NavSection>('overview');
+  const [guestMode, setGuestMode] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [pendingPlayerUrl, setPendingPlayerUrl] = useState<string | null>(null);
+
+  const accent = ACCENT_PRESETS[workspace.branding.accentColor] ?? ACCENT_PRESETS.amber;
+
+  useEffect(() => {
+    document.title = `${workspace.branding.appName} — Player White-Label e Painel de Gestão`;
+    const root = document.documentElement;
+    root.style.setProperty('--accent-500', accent.primary);
+    root.style.setProperty('--accent-400', accent.text);
+    root.style.setProperty('--accent-soft', accent.soft);
+    root.style.setProperty('--accent-border', accent.border);
+  }, [workspace.branding.appName, accent]);
+
+  if (!workspace.authReady) {
+    return (
+      <div className="min-h-screen bg-[#0B0E14] text-slate-400 flex items-center justify-center text-sm">
+        Inicializando...
+      </div>
+    );
+  }
+
+  // Signed-out guest local player view
+  if (!workspace.user && guestMode) {
+    return (
+      <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex flex-col">
+        <header className="sticky top-0 z-30 h-14 px-4 md:px-8 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => setGuestMode(false)}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BrandLogo appName={workspace.branding.appName} accentPrimary={accent.primary} size="sm" />
+            <span className="font-display text-base font-bold tracking-tight text-white">
+              {workspace.branding.appName}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void loginWithGoogle()}
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            style={{ backgroundColor: accent.primary }}
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            Entrar no painel
+          </button>
+        </header>
+
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 md:px-8 py-6">
+          <MediaPlayerView
+            branding={workspace.branding}
+            savedPlaylists={[]}
+            guestMode
+          />
+        </main>
+      </div>
+    );
+  }
+
+  if (!workspace.user) {
+    return <AuthGate onOpenGuestPlayer={() => setGuestMode(true)} />;
+  }
+
+  if (!workspace.emailVerified) {
+    return (
+      <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-[#121620] border border-[#232A3B] rounded-xl p-7 text-center space-y-4">
+          <h1 className="font-display text-xl font-semibold text-white">
+            Verificação de e-mail necessária
+          </h1>
+          <p className="text-sm text-slate-400">
+            Sua conta Google precisa estar com o e-mail verificado para acessar e gerenciar seu
+            painel privado.
+          </p>
+          <button
+            type="button"
+            onClick={() => void logoutAccount()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-700 hover:bg-slate-600 rounded-lg cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sair
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const handleOpenPlaylistInPlayer = (url: string) => {
+    setPendingPlayerUrl(url);
+    setSection('player');
+  };
+
+  const navigate = (next: NavSection) => {
+    setSection(next);
+    setMobileMenuOpen(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-[#232A3B] bg-[#0D1119] sticky top-0 h-screen">
+        <div className="h-16 px-5 border-b border-[#232A3B] flex items-center gap-2.5">
+          <BrandLogo
+            logoUrl={workspace.branding.logoUrl}
+            appName={workspace.branding.appName}
+            accentPrimary={accent.primary}
+            size="sm"
+          />
+          <span className="font-display text-base font-bold tracking-tight text-white truncate">
+            {workspace.branding.appName}
+          </span>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Navegação principal">
+          {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+            const active = section === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => navigate(key)}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-[#181F2D] text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.03]'
+                }`}
+              >
+                <Icon
+                  className="w-4 h-4 shrink-0"
+                  style={active ? { color: accent.text } : undefined}
+                />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-[#232A3B] space-y-3">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-slate-200 truncate">
+              {workspace.user.displayName || 'Operador'}
+            </p>
+            <p className="text-xs text-slate-500 truncate">{workspace.user.email}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void logoutAccount()}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] hover:border-slate-500 hover:text-white rounded-lg transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sair da conta
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Compact Mobile Top Bar */}
+        <header className="lg:hidden sticky top-0 z-30 h-14 px-4 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BrandLogo
+              logoUrl={workspace.branding.logoUrl}
+              appName={workspace.branding.appName}
+              accentPrimary={accent.primary}
+              size="sm"
+            />
+            <span className="font-display text-base font-bold tracking-tight text-white truncate">
+              {workspace.branding.appName}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Abrir menu"
+            className="p-2 text-slate-300 hover:text-white rounded-lg cursor-pointer shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        </header>
+
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden fixed inset-0 z-50 flex">
+            <div
+              className="fixed inset-0 bg-black/65"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-64 max-w-[82vw] bg-[#0D1119] border-r border-[#232A3B] flex flex-col">
+              <div className="h-14 px-4 border-b border-[#232A3B] flex items-center justify-between gap-2">
+                <span className="font-display text-base font-bold text-white truncate">
+                  {workspace.branding.appName}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Fechar menu"
+                  className="p-1.5 text-slate-400 hover:text-white rounded-md cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <nav className="flex-1 p-3 space-y-1">
+                {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+                  const active = section === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => navigate(key)}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                        active ? 'bg-[#181F2D] text-white' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Icon
+                        className="w-4 h-4 shrink-0"
+                        style={active ? { color: accent.text } : undefined}
+                      />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+              <div className="p-4 border-t border-[#232A3B] space-y-3">
+                <p className="text-xs text-slate-400 truncate">{workspace.user.email}</p>
+                <button
+                  type="button"
+                  onClick={() => void logoutAccount()}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] rounded-lg cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sair da conta
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+          {section === 'player' && (
+            <MediaPlayerView
+              branding={workspace.branding}
+              savedPlaylists={workspace.playlists}
+              initialPlaylistUrl={pendingPlayerUrl}
+              onConsumeInitialUrl={() => setPendingPlayerUrl(null)}
+            />
+          )}
+
+          {section === 'overview' && (
+            <OverviewView
+              branding={workspace.branding}
+              devices={workspace.devices}
+              servers={workspace.servers}
+              playlists={workspace.playlists}
+              loading={workspace.loadingData}
+              onNavigate={setSection}
+            />
+          )}
+
+          {section === 'devices' && (
+            <DevicesView
+              branding={workspace.branding}
+              devices={workspace.devices}
+              servers={workspace.servers}
+              onCreate={workspace.createDevice}
+              onUpdate={workspace.updateDevice}
+              onRenew={workspace.renewDevice}
+              onToggleStatus={workspace.toggleDeviceStatus}
+              onDelete={workspace.deleteDevice}
+            />
+          )}
+
+          {section === 'servers' && (
+            <ServersView
+              branding={workspace.branding}
+              servers={workspace.servers}
+              devices={workspace.devices}
+              onCreate={workspace.createServer}
+              onUpdate={workspace.updateServer}
+              onDelete={workspace.deleteServer}
+            />
+          )}
+
+          {section === 'playlists' && (
+            <PlaylistsView
+              branding={workspace.branding}
+              playlists={workspace.playlists}
+              onCreate={workspace.createPlaylist}
+              onUpdate={workspace.updatePlaylist}
+              onDelete={workspace.deletePlaylist}
+              onOpenInPlayer={handleOpenPlaylistInPlayer}
+            />
+          )}
+
+          {section === 'branding' && (
+            <BrandingView branding={workspace.branding} onSave={workspace.saveBranding} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <WorkspaceShell />
+    </ErrorBoundary>
+  );
+}

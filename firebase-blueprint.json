@@ -1,0 +1,213 @@
+{
+  "entities": {
+    "WorkspaceBranding": {
+      "title": "WorkspaceBranding",
+      "description": "Configuracao white-label do reprodutor de midia e painel do operador.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "backdropUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "accentColor": {
+          "type": "string",
+          "enum": ["amber", "emerald", "sky", "rose", "teal", "slate"]
+        },
+        "supportContact": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "disclaimerText": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "appName", "tagline", "logoUrl", "backdropUrl", "accentColor", "supportContact", "disclaimerText", "createdAt", "updatedAt"]
+    },
+    "ServerProfile": {
+      "title": "ServerProfile",
+      "description": "Perfil de servidor/DNS proprio ou autorizado do operador.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dnsUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^https?://.+"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "maintenance"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "dnsUrl", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "ClientDevice": {
+      "title": "ClientDevice",
+      "description": "Cadastro e licenca de dispositivo cliente identificado por MAC.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "macAddress": {
+          "type": "string",
+          "minLength": 17,
+          "maxLength": 17,
+          "pattern": "^([0-9A-F]{2}:){5}[0-9A-F]{2}$"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "deviceKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "serverId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^$|^[a-zA-Z0-9_\\-]+$"
+        },
+        "serverDnsSnapshot": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "playlistUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "expiresAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "macAddress", "clientName", "deviceKey", "serverId", "serverDnsSnapshot", "playlistUrl", "status", "expiresAt", "notes", "createdAt", "updatedAt"]
+    },
+    "SavedPlaylist": {
+      "title": "SavedPlaylist",
+      "description": "Referencia de lista M3U propria ou autorizada cadastrada pelo operador.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 500,
+          "pattern": "^https?://.+"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "url", "description", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{ownerId}": {
+      "schema": { "$ref": "#/entities/WorkspaceBranding" },
+      "description": "Configuracoes de marca e identidade visual do operador."
+    },
+    "/workspaces/{ownerId}/servers/{serverId}": {
+      "schema": { "$ref": "#/entities/ServerProfile" },
+      "description": "Perfis de servidor/DNS gerenciados pelo operador."
+    },
+    "/workspaces/{ownerId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/ClientDevice" },
+      "description": "Dispositivos e ativacoes vinculadas ao workspace do operador."
+    },
+    "/workspaces/{ownerId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/SavedPlaylist" },
+      "description": "Playlists M3U/HLS autorizadas salvas pelo operador."
+    }
+  }
+}

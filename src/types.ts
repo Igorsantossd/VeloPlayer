@@ -1,0 +1,164 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type AccentKey = 'amber' | 'emerald' | 'sky' | 'rose' | 'teal' | 'slate';
+export type ServerStatus = 'active' | 'maintenance';
+export type DeviceStatus = 'active' | 'suspended';
+export type NavSection = 'player' | 'overview' | 'devices' | 'servers' | 'playlists' | 'branding';
+
+export interface WorkspaceBranding {
+  ownerId: string;
+  appName: string;
+  tagline: string;
+  logoUrl: string;
+  backdropUrl: string;
+  accentColor: AccentKey;
+  supportContact: string;
+  disclaimerText: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface ServerProfile {
+  id: string;
+  ownerId: string;
+  name: string;
+  dnsUrl: string;
+  notes: string;
+  status: ServerStatus;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface ClientDevice {
+  id: string;
+  ownerId: string;
+  macAddress: string;
+  clientName: string;
+  deviceKey: string;
+  serverId: string;
+  serverDnsSnapshot: string;
+  playlistUrl: string;
+  status: DeviceStatus;
+  expiresAt: string; // YYYY-MM-DD
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface SavedPlaylist {
+  id: string;
+  ownerId: string;
+  name: string;
+  url: string;
+  description: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PlaylistItem {
+  id: string;
+  name: string;
+  url: string;
+  group: string;
+  logo?: string;
+}
+
+export const SCHEMA_LIMITS = {
+  APP_NAME_MAX: 60,
+  TAGLINE_MAX: 140,
+  LOGO_URL_MAX: 500,
+  BACKDROP_URL_MAX: 500,
+  SUPPORT_CONTACT_MAX: 120,
+  DISCLAIMER_MAX: 240,
+  SERVER_NAME_MAX: 80,
+  DNS_URL_MAX: 300,
+  CLIENT_NAME_MAX: 80,
+  DEVICE_KEY_MAX: 20,
+  PLAYLIST_NAME_MAX: 80,
+  PLAYLIST_URL_MAX: 500,
+  NOTES_MAX: 240,
+} as const;
+
+export const SCHEMA_PATTERNS = {
+  ID: /^[a-zA-Z0-9_-]+$/,
+  MAC: /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/,
+  DEVICE_KEY: /^[A-Z0-9-]+$/,
+  DATE_ISO: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
+  HTTP_URL: /^https?:\/\/.+/i,
+  SAFE_ASSET_PATH: /^\/src\/assets\/images\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp)$/,
+} as const;
+
+export const ACCENT_PRESETS: Record<
+  AccentKey,
+  {
+    label: string;
+    primary: string;
+    hover: string;
+    soft: string;
+    border: string;
+    text: string;
+  }
+> = {
+  amber: {
+    label: 'Âmbar',
+    primary: '#d97706',
+    hover: '#b45309',
+    soft: 'rgba(217, 119, 6, 0.14)',
+    border: 'rgba(245, 158, 11, 0.38)',
+    text: '#fbbf24',
+  },
+  emerald: {
+    label: 'Esmeralda',
+    primary: '#059669',
+    hover: '#047857',
+    soft: 'rgba(5, 150, 105, 0.14)',
+    border: 'rgba(52, 211, 153, 0.38)',
+    text: '#34d399',
+  },
+  sky: {
+    label: 'Cobalto',
+    primary: '#0284c7',
+    hover: '#0369a1',
+    soft: 'rgba(2, 132, 199, 0.14)',
+    border: 'rgba(56, 189, 248, 0.38)',
+    text: '#38bdf8',
+  },
+  teal: {
+    label: 'Turquesa',
+    primary: '#0d9488',
+    hover: '#0f766e',
+    soft: 'rgba(13, 148, 136, 0.14)',
+    border: 'rgba(45, 212, 191, 0.38)',
+    text: '#2dd4bf',
+  },
+  rose: {
+    label: 'Carmim',
+    primary: '#e11d48',
+    hover: '#be123c',
+    soft: 'rgba(225, 29, 72, 0.14)',
+    border: 'rgba(251, 113, 133, 0.38)',
+    text: '#fb7185',
+  },
+  slate: {
+    label: 'Grafite',
+    primary: '#475569',
+    hover: '#334155',
+    soft: 'rgba(100, 116, 139, 0.2)',
+    border: 'rgba(148, 163, 184, 0.38)',
+    text: '#cbd5e1',
+  },
+};
+
+export const DEFAULT_BACKDROP_PATH = '/src/assets/images/default_player_backdrop_1797967681218.jpg';
+export const ADMIN_BANNER_PATH = '/src/assets/images/admin_brand_banner_1797967681998.jpg';
+
+export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
+  appName: 'VeloPlayer',
+  tagline: 'Reprodutor de mídia white-label para listas próprias e autorizadas.',
+  logoUrl: '',
+  backdropUrl: DEFAULT_BACKDROP_PATH,
+  accentColor: 'amber',
+  supportContact: '',
+  disclaimerText:
+    'Este reprodutor não fornece canais, filmes ou séries. Utilize apenas playlists próprias ou com autorização.',
+};

@@ -1,0 +1,6 @@
+{
+  "name": "VeloPlayer",
+  "description": "Reprodutor de mídia white-label vazio com painel de gestão de marca, dispositivos, servidores DNS e playlists M3U/HLS autorizadas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

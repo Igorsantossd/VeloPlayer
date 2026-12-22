@@ -1,0 +1,660 @@
+import { useMemo, useState } from 'react';
+import {
+  Check,
+  Copy,
+  PauseCircle,
+  Pencil,
+  PlayCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  ACCENT_PRESETS,
+  type ClientDevice,
+  type ServerProfile,
+  type WorkspaceBranding,
+} from '../types';
+import {
+  addDaysToIso,
+  formatIsoPtBr,
+  generateDeviceKey,
+  generateMacAddress,
+  getDeviceState,
+  getTodayIso,
+  normalizeMacInput,
+  sanitizeQuotaMessage,
+  type ComputedDeviceState,
+} from '../lib/validators';
+import type { DeviceDraft } from '../hooks/useWorkspace';
+
+interface DevicesViewProps {
+  branding: WorkspaceBranding;
+  devices: ClientDevice[];
+  servers: ServerProfile[];
+  onCreate: (draft: DeviceDraft) => Promise<void>;
+  onUpdate: (deviceId: string, draft: DeviceDraft) => Promise<void>;
+  onRenew: (device: ClientDevice, days: number) => Promise<void>;
+  onToggleStatus: (device: ClientDevice) => Promise<void>;
+  onDelete: (deviceId: string) => Promise<void>;
+}
+
+type FilterKey = 'all' | ComputedDeviceState;
+
+const STATE_STYLES: Record<ComputedDeviceState, { label: string; className: string }> = {
+  active: { label: 'Ativo', className: 'text-emerald-400' },
+  expiring: { label: 'Expirando', className: 'text-amber-400' },
+  expired: { label: 'Expirado', className: 'text-rose-400' },
+  suspended: { label: 'Suspenso', className: 'text-slate-400' },
+};
+
+function makeEmptyDraft(servers: ServerProfile[]): DeviceDraft {
+  return {
+    macAddress: generateMacAddress(),
+    clientName: '',
+    deviceKey: generateDeviceKey(),
+    serverId: servers[0]?.id ?? '',
+    playlistUrl: '',
+    status: 'active',
+    expiresAt: addDaysToIso(getTodayIso(), 30),
+    notes: '',
+  };
+}
+
+export function DevicesView({
+  branding,
+  devices,
+  servers,
+  onCreate,
+  onUpdate,
+  onRenew,
+  onToggleStatus,
+  onDelete,
+}: DevicesViewProps) {
+  const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<FilterKey>('all');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<ClientDevice | null>(null);
+  const [draft, setDraft] = useState<DeviceDraft>(() => makeEmptyDraft(servers));
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ClientDevice | null>(null);
+
+  const serverMap = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
+
+  const filteredDevices = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return devices.filter((device) => {
+      const state = getDeviceState(device);
+      if (filter !== 'all' && state !== filter) return false;
+      if (!q) return true;
+      return (
+        device.clientName.toLowerCase().includes(q) ||
+        device.macAddress.toLowerCase().includes(q) ||
+        device.deviceKey.toLowerCase().includes(q)
+      );
+    });
+  }, [devices, search, filter]);
+
+  const openCreate = () => {
+    setEditing(null);
+    setDraft(makeEmptyDraft(servers));
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const openEdit = (device: ClientDevice) => {
+    setEditing(device);
+    setDraft({
+      macAddress: device.macAddress,
+      clientName: device.clientName,
+      deviceKey: device.deviceKey,
+      serverId: device.serverId,
+      playlistUrl: device.playlistUrl,
+      status: device.status,
+      expiresAt: device.expiresAt,
+      notes: device.notes,
+    });
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    setSaving(true);
+    try {
+      if (editing) {
+        await onUpdate(editing.id, draft);
+        setFeedback('Dispositivo atualizado.');
+      } else {
+        await onCreate(draft);
+        setFeedback('Dispositivo cadastrado com sucesso.');
+      }
+      setModalOpen(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : sanitizeQuotaMessage(err),
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopy = async (device: ClientDevice) => {
+    const serverName = serverMap.get(device.serverId)?.name || 'Sem servidor';
+    const text = [
+      `${branding.appName}`,
+      `Cliente: ${device.clientName}`,
+      `MAC: ${device.macAddress}`,
+      `Chave: ${device.deviceKey}`,
+      `Servidor: ${serverName}`,
+      device.serverDnsSnapshot ? `DNS: ${device.serverDnsSnapshot}` : '',
+      `Validade: ${formatIsoPtBr(device.expiresAt)}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(device.id);
+      setTimeout(() => setCopiedId((prev) => (prev === device.id ? null : prev)), 2000);
+    } catch {
+      setFeedback('Não foi possível copiar automaticamente.');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    try {
+      await onDelete(pendingDelete.id);
+      setFeedback('Dispositivo removido.');
+      setPendingDelete(null);
+    } catch (err) {
+      setFeedback(sanitizeQuotaMessage(err));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+            Dispositivos
+          </h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Cadastre e gerencie ativações por endereço MAC, chave, servidor e validade.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openCreate}
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          style={{ backgroundColor: accent.primary }}
+        >
+          <Plus className="w-4 h-4" />
+          Novo dispositivo
+        </button>
+      </div>
+
+      {feedback && (
+        <div className="flex items-center justify-between gap-4 px-4 py-2.5 rounded-lg bg-[#121620] border border-[#232A3B] text-xs text-slate-200">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback('')}
+            aria-label="Dispensar aviso"
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Search + Filter Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="relative w-full lg:max-w-sm">
+          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar por cliente, MAC ou chave..."
+            className="w-full bg-[#121620] border border-[#232A3B] focus:border-slate-500 rounded-lg pl-9 pr-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-1 p-1 bg-[#121620] border border-[#232A3B] rounded-lg overflow-x-auto">
+          {(
+            [
+              ['all', 'Todos'],
+              ['active', 'Ativos'],
+              ['expiring', 'Expirando'],
+              ['expired', 'Expirados'],
+              ['suspended', 'Suspensos'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilter(key)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                filter === key
+                  ? 'bg-[#1F2637] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Table */}
+      <div className="bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden">
+        {filteredDevices.length === 0 ? (
+          <div className="p-10 text-center space-y-3">
+            <p className="text-sm text-slate-400">
+              {devices.length === 0
+                ? 'Nenhum dispositivo cadastrado ainda.'
+                : 'Nenhum dispositivo encontrado com os filtros atuais.'}
+            </p>
+            {devices.length === 0 && (
+              <button
+                type="button"
+                onClick={openCreate}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer"
+                style={{ backgroundColor: accent.primary }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Cadastrar primeiro dispositivo
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left border-collapse min-w-[760px]">
+              <thead>
+                <tr className="border-b border-[#232A3B] text-xs font-medium text-slate-400">
+                  <th className="py-3 px-4">Cliente</th>
+                  <th className="py-3 px-4">MAC / Chave</th>
+                  <th className="py-3 px-4">Servidor / DNS</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Validade</th>
+                  <th className="py-3 px-4 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#232A3B]">
+                {filteredDevices.map((device) => {
+                  const state = getDeviceState(device);
+                  const serverName = serverMap.get(device.serverId)?.name;
+                  return (
+                    <tr key={device.id} className="hover:bg-white/[0.02] transition-colors">
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-slate-100">{device.clientName}</p>
+                        {device.notes && (
+                          <p className="text-xs text-slate-500 truncate max-w-[200px]">
+                            {device.notes}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs tabular-nums">
+                        <p className="text-slate-200">{device.macAddress}</p>
+                        <p className="text-slate-500 mt-0.5">{device.deviceKey}</p>
+                      </td>
+                      <td className="py-3 px-4 max-w-[220px]">
+                        <p className="text-slate-200 text-xs font-medium truncate">
+                          {serverName || 'Não vinculado'}
+                        </p>
+                        <p className="text-xs text-slate-500 font-mono truncate mt-0.5">
+                          {device.serverDnsSnapshot || '—'}
+                        </p>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className={`text-xs font-medium ${STATE_STYLES[state].className}`}>
+                          {STATE_STYLES[state].label}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs text-slate-300 tabular-nums whitespace-nowrap">
+                        {formatIsoPtBr(device.expiresAt)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void onRenew(device, 30)}
+                            title="Renovar +30 dias"
+                            className="px-2 py-1 text-xs font-mono text-slate-300 hover:text-white border border-[#232A3B] hover:border-slate-500 rounded transition-colors cursor-pointer"
+                          >
+                            +30d
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(device)}
+                            title="Copiar dados de ativação"
+                            aria-label="Copiar dados"
+                            className="p-1.5 text-slate-400 hover:text-white rounded transition-colors cursor-pointer"
+                          >
+                            {copiedId === device.id ? (
+                              <Check className="w-4 h-4 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onToggleStatus(device)}
+                            title={device.status === 'active' ? 'Suspender' : 'Reativar'}
+                            aria-label={device.status === 'active' ? 'Suspender' : 'Reativar'}
+                            className="p-1.5 text-slate-400 hover:text-white rounded transition-colors cursor-pointer"
+                          >
+                            {device.status === 'active' ? (
+                              <PauseCircle className="w-4 h-4" />
+                            ) : (
+                              <PlayCircle className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(device)}
+                            title="Editar dispositivo"
+                            aria-label="Editar"
+                            className="p-1.5 text-slate-400 hover:text-white rounded transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(device)}
+                            title="Excluir dispositivo"
+                            aria-label="Excluir"
+                            className="p-1.5 text-slate-400 hover:text-rose-400 rounded transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Create / Edit Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-xl bg-[#121620] border border-[#232A3B] rounded-xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#232A3B]">
+              <h2 className="font-display text-base font-semibold text-white">
+                {editing ? 'Editar dispositivo' : 'Novo dispositivo'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="Fechar"
+                className="p-1.5 text-slate-400 hover:text-white rounded-md cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto">
+              <div>
+                <label htmlFor="dev-client" className="block text-xs font-medium text-slate-300 mb-1">
+                  Nome ou identificação do cliente
+                </label>
+                <input
+                  id="dev-client"
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={draft.clientName}
+                  onChange={(e) => setDraft({ ...draft, clientName: e.target.value })}
+                  placeholder="Ex.: Sala Principal / Cliente 01"
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="dev-mac" className="block text-xs font-medium text-slate-300 mb-1">
+                    Endereço MAC
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="dev-mac"
+                      type="text"
+                      required
+                      maxLength={17}
+                      value={draft.macAddress}
+                      onChange={(e) =>
+                        setDraft({ ...draft, macAddress: normalizeMacInput(e.target.value) })
+                      }
+                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, macAddress: generateMacAddress() })}
+                      title="Gerar MAC aleatório"
+                      className="px-2.5 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg text-slate-300 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="dev-key" className="block text-xs font-medium text-slate-300 mb-1">
+                    Chave do dispositivo
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="dev-key"
+                      type="text"
+                      required
+                      maxLength={20}
+                      value={draft.deviceKey}
+                      onChange={(e) =>
+                        setDraft({ ...draft, deviceKey: e.target.value.toUpperCase() })
+                      }
+                      className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, deviceKey: generateDeviceKey() })}
+                      title="Gerar nova chave"
+                      className="px-2.5 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg text-slate-300 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="dev-server"
+                    className="block text-xs font-medium text-slate-300 mb-1"
+                  >
+                    Servidor / DNS vinculado
+                  </label>
+                  <select
+                    id="dev-server"
+                    value={draft.serverId}
+                    onChange={(e) => setDraft({ ...draft, serverId: e.target.value })}
+                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
+                  >
+                    <option value="">Sem servidor vinculado</option>
+                    {servers.map((srv) => (
+                      <option key={srv.id} value={srv.id}>
+                        {srv.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="dev-expiry"
+                    className="block text-xs font-medium text-slate-300 mb-1"
+                  >
+                    Data de vencimento
+                  </label>
+                  <input
+                    id="dev-expiry"
+                    type="date"
+                    required
+                    value={draft.expiresAt}
+                    onChange={(e) => setDraft({ ...draft, expiresAt: e.target.value })}
+                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-500">Atalho:</span>
+                {[30, 90, 180, 365].map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => setDraft({ ...draft, expiresAt: addDaysToIso(getTodayIso(), days) })}
+                    className="px-2.5 py-1 rounded bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 text-slate-300 font-mono cursor-pointer"
+                  >
+                    +{days}d
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="dev-playlist"
+                  className="block text-xs font-medium text-slate-300 mb-1"
+                >
+                  URL da lista M3U autorizada (opcional)
+                </label>
+                <input
+                  id="dev-playlist"
+                  type="url"
+                  maxLength={500}
+                  value={draft.playlistUrl}
+                  onChange={(e) => setDraft({ ...draft, playlistUrl: e.target.value })}
+                  placeholder="https://seu-servidor.exemplo/lista.m3u"
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="dev-status"
+                    className="block text-xs font-medium text-slate-300 mb-1"
+                  >
+                    Status da licença
+                  </label>
+                  <select
+                    id="dev-status"
+                    value={draft.status}
+                    onChange={(e) =>
+                      setDraft({ ...draft, status: e.target.value as 'active' | 'suspended' })
+                    }
+                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
+                  >
+                    <option value="active">Ativo</option>
+                    <option value="suspended">Suspenso</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="dev-notes" className="block text-xs font-medium text-slate-300 mb-1">
+                    Observações
+                  </label>
+                  <input
+                    id="dev-notes"
+                    type="text"
+                    maxLength={240}
+                    value={draft.notes}
+                    onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                    placeholder="Smart TV, Android TV, etc."
+                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {formError && (
+                <p className="text-xs text-rose-400" role="alert">
+                  {formError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#232A3B]">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer"
+                  style={{ backgroundColor: accent.primary }}
+                >
+                  {saving ? 'Salvando...' : editing ? 'Salvar alterações' : 'Cadastrar dispositivo'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation */}
+      {pendingDelete && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-[#121620] border border-[#232A3B] rounded-xl p-6 space-y-4">
+            <h2 className="font-display text-base font-semibold text-white">Remover dispositivo?</h2>
+            <p className="text-sm text-slate-400">
+              O cadastro de <span className="text-white font-medium">{pendingDelete.clientName}</span>{' '}
+              (<span className="font-mono">{pendingDelete.macAddress}</span>) será removido
+              permanentemente.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDelete()}
+                className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg cursor-pointer"
+              >
+                Remover
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
