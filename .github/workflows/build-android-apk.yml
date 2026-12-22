@@ -36,8 +36,21 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure pre-installed Android SDK
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "Android SDK directory not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          if [ -d "$SDK_DIR/cmdline-tools/latest/bin" ]; then
+            echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d "$SDK_DIR/platform-tools" ]; then
+            echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          fi
 
       - name: Install Capacitor Android packages
         run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
@@ -48,6 +61,21 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
+
+      - name: Accept Android SDK licenses and ensure target platform
+        run: |
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            COMPILE_SDK="$(grep -oE 'compileSdkVersion\s*=\s*[0-9]+' android/variables.gradle | grep -oE '[0-9]+' | head -n 1 || true)"
+            if [ -n "$COMPILE_SDK" ] && [ ! -d "$ANDROID_SDK_ROOT/platforms/android-$COMPILE_SDK" ]; then
+              "$SDKMANAGER" "platforms;android-$COMPILE_SDK"
+            fi
+          fi
 
       - name: Build debug APK
         working-directory: android
