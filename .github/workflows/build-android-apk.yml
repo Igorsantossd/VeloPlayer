@@ -205,18 +205,20 @@ jobs:
               gradle = gradle.slice(0, idx) + "\n" + media3Deps + gradle.slice(idx);
             }
             if (!gradle.includes("signingConfigs")) {
-              const signingBlock = `    signingConfigs {
-        release {
-            def ksPath = System.getenv("VELOPLAYER_KEYSTORE_PATH")
-            if (ksPath) {
-                storeFile file(ksPath)
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-            }
-        }
-    }
-`;
+              const signingBlock = [
+                "    signingConfigs {",
+                "        release {",
+                "            def ksPath = System.getenv(\"VELOPLAYER_KEYSTORE_PATH\")",
+                "            if (ksPath) {",
+                "                storeFile file(ksPath)",
+                "                storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
+                "                keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
+                "                keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+                "            }",
+                "        }",
+                "    }",
+                "",
+              ].join("\n");
               gradle = gradle.replace(/(android\s*\{)/, `$1\n${signingBlock}`);
               gradle = gradle.replace(
                 /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
