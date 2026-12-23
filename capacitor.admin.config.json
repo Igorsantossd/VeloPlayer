@@ -1,6 +1,6 @@
 {
-  "appId": "com.veloplayer.painel",
-  "appName": "VeloPlayer Admin",
+  "appId": "br.vpmanager.admin",
+  "appName": "VP Admin",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"
