@@ -1,5 +1,5 @@
 {
-  "appId": "com.veloplayer.admin",
+  "appId": "com.veloplayer.painel",
   "appName": "VeloPlayer Admin",
   "webDir": "dist",
   "server": {

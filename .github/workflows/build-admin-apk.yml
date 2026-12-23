@@ -58,7 +58,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: android-admin-debug-keystore-${{ github.repository }}
+          key: android-painel-debug-keystore-${{ github.repository }}
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -66,16 +66,24 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-admin-${{ runner.os }}-${{ hashFiles('.github/workflows/build-admin-apk.yml') }}
+          key: gradle-painel-${{ runner.os }}-${{ hashFiles('.github/workflows/build-admin-apk.yml') }}
           restore-keys: |
-            gradle-admin-${{ runner.os }}-
+            gradle-painel-${{ runner.os }}-
 
       - name: Install Capacitor Android packages (pinned v7)
         run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Configure standalone Admin Android project
         run: |
-          cp capacitor.admin.config.json capacitor.config.json
+          cp -f capacitor.admin.config.json capacitor.config.json
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+            if (cfg.appId !== "com.veloplayer.painel" || cfg.appName !== "VeloPlayer Admin") {
+              throw new Error("capacitor.config.json invalido para Admin: " + JSON.stringify(cfg));
+            }
+            console.log("Admin config OK:", cfg.appId, "|", cfg.appName);
+          '
           rm -rf android
           npx cap add android
           npx cap sync android
@@ -87,10 +95,39 @@ jobs:
 
           node -e '
             const fs = require("fs");
+            const ADMIN_ID = "com.veloplayer.painel";
+            const ADMIN_NAME = "VeloPlayer Admin";
 
-            // 1. Patch AndroidManifest.xml (INTERNET + icons + portrait-friendly MainActivity)
+            // 1. Force distinct app_name, title_activity_main, package_name and custom_url_scheme in strings.xml
+            const stringsFile = "android/app/src/main/res/values/strings.xml";
+            let stringsXml = fs.readFileSync(stringsFile, "utf8");
+            stringsXml = stringsXml.replace(
+              /<string name="app_name">[\s\S]*?<\/string>/,
+              `<string name="app_name">${ADMIN_NAME}</string>`
+            );
+            stringsXml = stringsXml.replace(
+              /<string name="title_activity_main">[\s\S]*?<\/string>/,
+              `<string name="title_activity_main">${ADMIN_NAME}</string>`
+            );
+            stringsXml = stringsXml.replace(
+              /<string name="package_name">[\s\S]*?<\/string>/,
+              `<string name="package_name">${ADMIN_ID}</string>`
+            );
+            stringsXml = stringsXml.replace(
+              /<string name="custom_url_scheme">[\s\S]*?<\/string>/,
+              `<string name="custom_url_scheme">${ADMIN_ID}</string>`
+            );
+            if (stringsXml.includes("com.veloplayer.app")) {
+              throw new Error("Referencia ao app do cliente detectada em strings.xml!");
+            }
+            fs.writeFileSync(stringsFile, stringsXml, "utf8");
+
+            // 2. Patch AndroidManifest.xml (INTERNET + icons + portrait-friendly MainActivity)
             const manifestFile = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestFile, "utf8");
+            if (xml.includes("com.veloplayer.app")) {
+              throw new Error("Referencia ao app do cliente detectada em AndroidManifest.xml!");
+            }
             if (!xml.includes("android.permission.INTERNET")) {
               xml = xml.replace(
                 /<application(\s|>)/,
@@ -117,7 +154,7 @@ jobs:
             }
             fs.writeFileSync(manifestFile, xml, "utf8");
 
-            // 2. Ensure Google and Maven Central repositories
+            // 3. Ensure Google and Maven Central repositories
             const rootGradleFile = "android/build.gradle";
             let rootGradle = fs.readFileSync(rootGradleFile, "utf8");
             if (!rootGradle.includes("dl.google.com/dl/android/maven2")) {
@@ -128,9 +165,17 @@ jobs:
               fs.writeFileSync(rootGradleFile, rootGradle, "utf8");
             }
 
-            // 3. Configure optional release signing and monotonic versionCode
+            // 4. Enforce distinct applicationId/namespace, optional release signing and monotonic versionCode
             const appGradleFile = "android/app/build.gradle";
             let gradle = fs.readFileSync(appGradleFile, "utf8");
+            gradle = gradle.replace(/namespace\s+["\x27][^"\x27]+["\x27]/, `namespace "${ADMIN_ID}"`);
+            gradle = gradle.replace(/applicationId\s+["\x27][^"\x27]+["\x27]/, `applicationId "${ADMIN_ID}"`);
+            if (!gradle.includes(`applicationId "${ADMIN_ID}"`)) {
+              throw new Error("Nao foi possivel confirmar applicationId em android/app/build.gradle!");
+            }
+            if (gradle.includes("com.veloplayer.app")) {
+              throw new Error("Referencia ao app do cliente detectada em android/app/build.gradle!");
+            }
             if (!gradle.includes("signingConfigs")) {
               const signingBlock = [
                 "    signingConfigs {",
@@ -157,7 +202,7 @@ jobs:
             gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "1.0.${runNumber}"`);
             fs.writeFileSync(appGradleFile, gradle, "utf8");
 
-            // 4. Increase Gradle HTTP timeouts for reliable artifact downloads
+            // 5. Increase Gradle HTTP timeouts for reliable artifact downloads
             const gradlePropsFile = "android/gradle.properties";
             let props = fs.existsSync(gradlePropsFile) ? fs.readFileSync(gradlePropsFile, "utf8") : "";
             if (!props.includes("http.connectionTimeout")) {
@@ -230,12 +275,37 @@ jobs:
             exit $STATUS
           fi
 
+      - name: Verify compiled Admin APK identity and rename output
+        run: |
+          if [ "${{ steps.keystore.outputs.signed_release }}" = "true" ]; then
+            SRC_APK="android/app/build/outputs/apk/release/app-release.apk"
+            DST_APK="android/app/build/outputs/apk/release/VeloPlayer-Admin-release.apk"
+          else
+            SRC_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+            DST_APK="android/app/build/outputs/apk/debug/VeloPlayer-Admin-debug.apk"
+          fi
+          if [ ! -f "$SRC_APK" ]; then
+            echo "ERRO: APK nao encontrado em $SRC_APK"
+            exit 1
+          fi
+          AAPT_BIN="$(find "$ANDROID_SDK_ROOT/build-tools" -maxdepth 2 \( -name aapt2 -o -name aapt \) -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$AAPT_BIN" ]; then
+            BADGING="$("$AAPT_BIN" dump badging "$SRC_APK" 2>/dev/null | head -n 40 || true)"
+            echo "$BADGING" | grep -E "^(package:|application-label:)" || true
+            if ! echo "$BADGING" | grep -q "package: name='com.veloplayer.painel'"; then
+              echo "ERRO: O APK compilado nao possui package name com.veloplayer.painel!"
+              exit 1
+            fi
+          fi
+          cp -f "$SRC_APK" "$DST_APK"
+          ls -lh "$DST_APK"
+
       - name: Upload signed release Admin APK artifact
         if: steps.keystore.outputs.signed_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: VeloPlayer-Admin-release-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: android/app/build/outputs/apk/release/VeloPlayer-Admin-release.apk
           retention-days: 30
 
       - name: Upload debug Admin APK artifact
@@ -243,5 +313,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VeloPlayer-Admin-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/VeloPlayer-Admin-debug.apk
           retention-days: 30
