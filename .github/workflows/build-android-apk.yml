@@ -83,6 +83,7 @@ jobs:
           mkdir -p android/app/src/main/java/com/veloplayer/app
           cp native-android/NativePlayerPlugin.java android/app/src/main/java/com/veloplayer/app/NativePlayerPlugin.java
           cp native-android/NativePlayerActivity.java android/app/src/main/java/com/veloplayer/app/NativePlayerActivity.java
+          cp native-android/UpdateFileProvider.java android/app/src/main/java/com/veloplayer/app/UpdateFileProvider.java
 
           # Apply official VeloPlayer app icons & Android TV Leanback banner
           find android/app/src/main/res -type f \( -name "ic_launcher*" -o -name "tv_banner*" \) -delete
@@ -129,6 +130,12 @@ jobs:
                 `<uses-permission android:name="android.permission.INTERNET" />\n    <application$1`
               );
             }
+            if (!xml.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application$1`
+              );
+            }
             if (!xml.includes("android.software.leanback")) {
               xml = xml.replace(
                 /<application(\s|>)/,
@@ -168,6 +175,21 @@ jobs:
             if (!xml.includes(".NativePlayerActivity")) {
               const activityTag = `        <activity\n            android:name=".NativePlayerActivity"\n            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"\n            android:exported="false"\n            android:screenOrientation="sensorLandscape"\n            android:theme="@style/Theme.AppCompat.NoActionBar" />\n`;
               xml = xml.replace(/<\/application>/, `${activityTag}    </application>`);
+            }
+            if (!xml.includes(".UpdateFileProvider")) {
+              const providerTag = [
+                "        <provider",
+                "            android:name=\".UpdateFileProvider\"",
+                "            android:authorities=\"${applicationId}.veloplayer_updates\"",
+                "            android:exported=\"false\"",
+                "            android:grantUriPermissions=\"true\">",
+                "            <meta-data",
+                "                android:name=\"android.support.FILE_PROVIDER_PATHS\"",
+                "                android:resource=\"@xml/update_file_paths\" />",
+                "        </provider>",
+                "",
+              ].join("\n");
+              xml = xml.replace(/<\/application>/, `${providerTag}    </application>`);
             }
             if (/android:name="\.MainActivity"/.test(xml) && !/android:name="\.MainActivity"[^>]*android:screenOrientation=/.test(xml)) {
               xml = xml.replace(
@@ -225,6 +247,9 @@ jobs:
                 `$1\n            if (System.getenv("VELOPLAYER_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            debuggable false`
               );
             }
+            const runNumber = Math.max(1, parseInt(process.env.GITHUB_RUN_NUMBER || "1", 10) || 1);
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${runNumber}`);
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "1.0.${runNumber}"`);
             fs.writeFileSync(appGradleFile, gradle, "utf8");
 
             // 5. Increase Gradle HTTP timeouts for reliable artifact downloads

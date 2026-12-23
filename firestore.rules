@@ -26,6 +26,10 @@ service cloud.firestore {
       return url is string && url.size() <= maxLen && (url == '' || url.matches('^https?://.+'));
     }
 
+    function isOptionalHttpsUrl(url, maxLen) {
+      return url is string && url.size() <= maxLen && (url == '' || url.matches('^https://.+'));
+    }
+
     function isStrictHttpUrl(url, minLen, maxLen) {
       return url is string && url.size() >= minLen && url.size() <= maxLen && url.matches('^https?://.+');
     }
@@ -40,6 +44,8 @@ service cloud.firestore {
           'accentColor', 'supportContact', 'disclaimerText',
           'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
+          'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
+          'updateNotes', 'updateMandatory', 'updateActive',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
@@ -58,6 +64,12 @@ service cloud.firestore {
         && (!('announcementTitle' in data) || (data.announcementTitle is string && data.announcementTitle.size() <= 100))
         && (!('announcementBody' in data) || (data.announcementBody is string && data.announcementBody.size() <= 600))
         && (!('announcementActive' in data) || data.announcementActive is bool)
+        && (!('latestVersionCode' in data) || (data.latestVersionCode is int && data.latestVersionCode >= 0 && data.latestVersionCode <= 1000000))
+        && (!('latestVersionName' in data) || (data.latestVersionName is string && data.latestVersionName.size() <= 32))
+        && (!('apkDownloadUrl' in data) || isOptionalHttpsUrl(data.apkDownloadUrl, 500))
+        && (!('updateNotes' in data) || (data.updateNotes is string && data.updateNotes.size() <= 500))
+        && (!('updateMandatory' in data) || data.updateMandatory is bool)
+        && (!('updateActive' in data) || data.updateActive is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -133,6 +145,8 @@ service cloud.firestore {
           'accentColor', 'supportContact', 'disclaimerText',
           'serverDns', 'playlistUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
+          'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
+          'updateNotes', 'updateMandatory', 'updateActive',
           'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
@@ -153,6 +167,12 @@ service cloud.firestore {
         && (!('announcementTitle' in data) || (data.announcementTitle is string && data.announcementTitle.size() <= 100))
         && (!('announcementBody' in data) || (data.announcementBody is string && data.announcementBody.size() <= 600))
         && (!('announcementActive' in data) || data.announcementActive is bool)
+        && (!('latestVersionCode' in data) || (data.latestVersionCode is int && data.latestVersionCode >= 0 && data.latestVersionCode <= 1000000))
+        && (!('latestVersionName' in data) || (data.latestVersionName is string && data.latestVersionName.size() <= 32))
+        && (!('apkDownloadUrl' in data) || isOptionalHttpsUrl(data.apkDownloadUrl, 500))
+        && (!('updateNotes' in data) || (data.updateNotes is string && data.updateNotes.size() <= 500))
+        && (!('updateMandatory' in data) || data.updateMandatory is bool)
+        && (!('updateActive' in data) || data.updateActive is bool)
         && data.updatedAt is timestamp;
     }
 
@@ -175,6 +195,8 @@ service cloud.firestore {
           'accentColor', 'supportContact', 'disclaimerText',
           'serverDns', 'playlistUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
+          'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
+          'updateNotes', 'updateMandatory', 'updateActive',
           'updatedAt'
         ]);
       allow delete: if isValidHash(lookupHash)
@@ -201,6 +223,8 @@ service cloud.firestore {
           'accentColor', 'supportContact', 'disclaimerText',
           'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
+          'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
+          'updateNotes', 'updateMandatory', 'updateActive',
           'updatedAt'
         ]);
       allow delete: if isValidId(ownerId) && isOwner(ownerId);

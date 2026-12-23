@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpCircle,
   BellRing,
   Check,
   Copy,
+  DownloadCloud,
   LayoutDashboard,
   ListMusic,
   LogOut,
@@ -25,6 +27,14 @@ import {
 import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
 import { getOrCreateDeviceIdentity, type DeviceIdentity } from './lib/deviceIdentity';
 import { fetchDeviceConfigByIdentity } from './lib/deviceSync';
+import {
+  downloadAndInstallNativeApk,
+  getNativeAppInfo,
+  isNativeExoPlayerAvailable,
+  subscribeApkDownloadProgress,
+  type ApkDownloadProgress,
+  type NativeAppInfo,
+} from './lib/nativePlayer';
 import { daysUntilIso, formatIsoPtBr } from './lib/validators';
 import { useWorkspace } from './hooks/useWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -36,6 +46,7 @@ import { DevicesView } from './components/DevicesView';
 import { ServersView } from './components/ServersView';
 import { PlaylistsView } from './components/PlaylistsView';
 import { BrandingView } from './components/BrandingView';
+import { AppUpdatesView } from './components/AppUpdatesView';
 
 const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
 
@@ -45,6 +56,7 @@ const NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] 
   { key: 'servers', label: 'Servidores / DNS', icon: Server },
   { key: 'playlists', label: 'Playlists', icon: ListMusic },
   { key: 'branding', label: 'Marca', icon: Palette },
+  { key: 'updates', label: 'Atualização do App', icon: ArrowUpCircle },
   { key: 'player', label: 'Prévia do player', icon: MonitorPlay },
 ];
 
@@ -57,6 +69,27 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   const [playlistSyncTick, setPlaylistSyncTick] = useState(0);
   const [announcementsTrigger, setAnnouncementsTrigger] = useState(0);
   const [copiedField, setCopiedField] = useState<'mac' | 'key' | 'both' | null>(null);
+  const [installedApp, setInstalledApp] = useState<NativeAppInfo>({ versionCode: 1, versionName: '1.0.0' });
+  const [updateDismissedCode, setUpdateDismissedCode] = useState<number | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<ApkDownloadProgress | null>(null);
+  const [updateFeedback, setUpdateFeedback] = useState('');
+  const [updateError, setUpdateError] = useState('');
+  const nativeUpdaterAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
+
+  useEffect(() => {
+    let active = true;
+    void getNativeAppInfo().then((info) => {
+      if (active && info) setInstalledApp(info);
+    });
+    const unsubscribe = subscribeApkDownloadProgress((progress) => {
+      if (active) setUpdateProgress(progress);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const branding: WorkspaceBranding = syncedConfig
     ? {
@@ -147,6 +180,142 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
       // Ignore clipboard failures on restricted WebViews
     }
   };
+
+  const latestVersionCode = syncedConfig?.latestVersionCode ?? 0;
+  const latestVersionName = syncedConfig?.latestVersionName || '1.0.0';
+  const updateUrl = (syncedConfig?.apkDownloadUrl ?? '').trim();
+  const updateMandatory = Boolean(syncedConfig?.updateMandatory);
+  const updateAvailable = Boolean(
+    syncedConfig?.updateActive && updateUrl && latestVersionCode > installedApp.versionCode,
+  );
+  const showUpdateModal = updateAvailable && (updateMandatory || updateDismissedCode !== latestVersionCode);
+
+  const handleRunApkUpdate = async () => {
+    if (!updateUrl) return;
+    setUpdateError('');
+    setUpdateFeedback('');
+    setUpdateProgress(null);
+    setUpdateBusy(true);
+    try {
+      const outcome = await downloadAndInstallNativeApk(updateUrl);
+      if (outcome === 'permission_required') {
+        setUpdateFeedback(
+          'Ative "Permitir desta fonte" nas configurações do Android e toque em Atualizar agora novamente.',
+        );
+      } else if (outcome === 'installer_launched') {
+        setUpdateFeedback('Download concluído. Confirme o toque em "Instalar" no aviso do Android.');
+      } else {
+        setUpdateFeedback('Abrindo o link da nova versão no navegador do aparelho...');
+        window.open(updateUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : 'Não foi possível baixar a atualização agora.',
+      );
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+  const updateModalNode = showUpdateModal ? (
+    <div
+      className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 pt-safe pb-safe"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ota-update-title"
+    >
+      <div className="w-full max-w-md bg-[#0F1420] border border-white/15 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-3">
+          <div
+            className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+            style={{ backgroundColor: accent.soft }}
+          >
+            <ArrowUpCircle className="w-6 h-6" style={{ color: accent.text }} />
+          </div>
+          <div className="min-w-0">
+            <h2 id="ota-update-title" className="font-display text-lg font-bold text-white truncate">
+              Nova versão disponível
+            </h2>
+            <p className="text-xs font-mono text-slate-400 tabular-nums">
+              v{installedApp.versionName} → v{latestVersionName}
+            </p>
+          </div>
+        </div>
+
+        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line max-h-36 overflow-y-auto">
+          {syncedConfig?.updateNotes?.trim() ||
+            'Uma nova versão do aplicativo está pronta para download com melhorias e correções.'}
+        </p>
+
+        {updateBusy && updateProgress && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs font-mono text-slate-300 tabular-nums">
+              <span>Baixando APK...</span>
+              <span>
+                {updateProgress.percent >= 0
+                  ? `${updateProgress.percent}%`
+                  : formatMb(updateProgress.downloadedBytes)}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-150"
+                style={{
+                  width: `${updateProgress.percent >= 0 ? updateProgress.percent : 35}%`,
+                  backgroundColor: accent.primary,
+                }}
+              />
+            </div>
+            {updateProgress.totalBytes > 0 && (
+              <p className="text-[11px] font-mono text-slate-500 text-right tabular-nums">
+                {formatMb(updateProgress.downloadedBytes)} / {formatMb(updateProgress.totalBytes)}
+              </p>
+            )}
+          </div>
+        )}
+
+        {updateFeedback && (
+          <p className="text-xs text-emerald-300 leading-relaxed" role="status">
+            {updateFeedback}
+          </p>
+        )}
+
+        {updateError && (
+          <p className="text-xs text-rose-300 leading-relaxed" role="alert">
+            {updateError}
+          </p>
+        )}
+
+        <div className="flex items-center gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={updateBusy}
+            onClick={() => void handleRunApkUpdate()}
+            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer"
+            style={{ backgroundColor: accent.primary }}
+          >
+            <DownloadCloud className={`w-4 h-4 ${updateBusy ? 'animate-pulse' : ''}`} />
+            {updateBusy
+              ? 'Baixando...'
+              : nativeUpdaterAvailable
+                ? 'Atualizar agora'
+                : 'Baixar APK'}
+          </button>
+          {!updateMandatory && !updateBusy && (
+            <button
+              type="button"
+              onClick={() => setUpdateDismissedCode(latestVersionCode)}
+              className="min-h-[44px] px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-300 border border-white/15 hover:border-white/30 rounded-lg cursor-pointer"
+            >
+              Depois
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   // Activation / Lock screen (landscape, ONLY MAC + Key until liberated in the panel)
   if (!isActiveAndUnlocked) {
@@ -288,6 +457,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             </div>
           </div>
         </div>
+        {updateModalNode}
       </div>
     );
   }
@@ -320,6 +490,20 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {updateAvailable && (
+              <button
+                type="button"
+                onClick={() => setUpdateDismissedCode(null)}
+                title={`Atualizar para v${latestVersionName}`}
+                aria-label={`Atualizar para v${latestVersionName}`}
+                className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                style={{ backgroundColor: accent.primary }}
+              >
+                <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Atualizar</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setAnnouncementsTrigger((n) => n + 1)}
@@ -411,6 +595,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
           </div>
         )}
       </main>
+      {updateModalNode}
     </div>
   );
 }
@@ -765,6 +950,14 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
 
           {section === 'branding' && (
             <BrandingView branding={workspace.branding} onSave={workspace.saveBranding} />
+          )}
+
+          {section === 'updates' && (
+            <AppUpdatesView
+              branding={workspace.branding}
+              deviceCount={workspace.devices.length}
+              onSave={workspace.saveAppUpdate}
+            />
           )}
 
           {section === 'player' && (

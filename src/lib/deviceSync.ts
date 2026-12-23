@@ -5,6 +5,7 @@ import { computeDeviceLookupHash, type DeviceIdentity } from './deviceIdentity';
 interface FirestoreRestValue {
   stringValue?: string;
   booleanValue?: boolean;
+  integerValue?: string | number;
 }
 
 interface FirestoreRestDoc {
@@ -22,6 +23,13 @@ function str(fields: Record<string, FirestoreRestValue>, key: string, fallback =
 function bool(fields: Record<string, FirestoreRestValue>, key: string, fallback = false): boolean {
   const val = fields[key]?.booleanValue;
   return typeof val === 'boolean' ? val : fallback;
+}
+
+function intVal(fields: Record<string, FirestoreRestValue>, key: string, fallback = 0): number {
+  const raw = fields[key]?.integerValue;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.trunc(raw);
+  if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) return parseInt(raw.trim(), 10);
+  return fallback;
 }
 
 function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | null {
@@ -51,6 +59,12 @@ function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | 
     announcementTitle: str(f, 'announcementTitle'),
     announcementBody: str(f, 'announcementBody'),
     announcementActive: bool(f, 'announcementActive', false),
+    latestVersionCode: intVal(f, 'latestVersionCode', 1),
+    latestVersionName: str(f, 'latestVersionName', '1.0.0'),
+    apkDownloadUrl: str(f, 'apkDownloadUrl'),
+    updateNotes: str(f, 'updateNotes'),
+    updateMandatory: bool(f, 'updateMandatory', false),
+    updateActive: bool(f, 'updateActive', false),
   };
 }
 

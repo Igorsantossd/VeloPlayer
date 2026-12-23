@@ -25,6 +25,18 @@ export function isValidOptionalHttpUrl(value: string, maxLen: number): boolean {
   return isValidHttpUrl(trimmed);
 }
 
+export function isValidOptionalHttpsUrl(value: string, maxLen: number): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '') return true;
+  if (trimmed.length > maxLen) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function buildGlobalM3uUrl(
   dnsUrl: string,
   username: string,

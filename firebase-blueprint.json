@@ -25,6 +25,12 @@
         "announcementTitle": { "type": "string", "description": "Título do aviso exibido na tela de avisos do APK." },
         "announcementBody": { "type": "string", "description": "Mensagem completa do aviso exibido no APK." },
         "announcementActive": { "type": "boolean", "description": "Indica se o aviso está ativo para os clientes." },
+        "latestVersionCode": { "type": "integer", "description": "Número inteiro da versão mais recente do APK." },
+        "latestVersionName": { "type": "string", "description": "Rótulo visível da versão mais recente (ex.: 1.2.0)." },
+        "apkDownloadUrl": { "type": "string", "description": "URL direta HTTPS do arquivo APK mais recente." },
+        "updateNotes": { "type": "string", "description": "Notas exibidas aos clientes ao atualizar o app." },
+        "updateMandatory": { "type": "boolean", "description": "Quando verdadeiro, obriga o cliente a atualizar para continuar." },
+        "updateActive": { "type": "boolean", "description": "Ativa ou pausa o aviso automático de atualização nos aparelhos." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -127,6 +133,12 @@
         "announcementTitle": { "type": "string" },
         "announcementBody": { "type": "string" },
         "announcementActive": { "type": "boolean" },
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "apkDownloadUrl": { "type": "string" },
+        "updateNotes": { "type": "string" },
+        "updateMandatory": { "type": "boolean" },
+        "updateActive": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

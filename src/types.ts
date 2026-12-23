@@ -4,7 +4,7 @@ export type AccentKey = 'amber' | 'emerald' | 'sky' | 'rose' | 'teal' | 'slate';
 export type ServerStatus = 'active' | 'maintenance';
 export type DeviceStatus = 'active' | 'suspended';
 export type PlaylistOutput = 'm3u8' | 'ts';
-export type NavSection = 'player' | 'overview' | 'devices' | 'servers' | 'playlists' | 'branding';
+export type NavSection = 'player' | 'overview' | 'devices' | 'servers' | 'playlists' | 'branding' | 'updates';
 
 export type LayoutTheme = 'hub' | 'classic' | 'compact';
 
@@ -25,6 +25,12 @@ export interface WorkspaceBranding {
   announcementTitle?: string;
   announcementBody?: string;
   announcementActive?: boolean;
+  latestVersionCode?: number;
+  latestVersionName?: string;
+  apkDownloadUrl?: string;
+  updateNotes?: string;
+  updateMandatory?: boolean;
+  updateActive?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -83,6 +89,12 @@ export interface DeviceConfigRecord {
   announcementTitle?: string;
   announcementBody?: string;
   announcementActive?: boolean;
+  latestVersionCode?: number;
+  latestVersionName?: string;
+  apkDownloadUrl?: string;
+  updateNotes?: string;
+  updateMandatory?: boolean;
+  updateActive?: boolean;
   updatedAt?: Timestamp;
 }
 
@@ -114,6 +126,10 @@ export const SCHEMA_LIMITS = {
   GLOBAL_PASS_MAX: 120,
   ANNOUNCEMENT_TITLE_MAX: 100,
   ANNOUNCEMENT_BODY_MAX: 600,
+  VERSION_CODE_MAX: 1000000,
+  VERSION_NAME_MAX: 32,
+  APK_URL_MAX: 500,
+  UPDATE_NOTES_MAX: 500,
   NOTES_MAX: 240,
 } as const;
 
@@ -225,4 +241,10 @@ export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   announcementTitle: '',
   announcementBody: '',
   announcementActive: false,
+  latestVersionCode: 1,
+  latestVersionName: '1.0.0',
+  apkDownloadUrl: '',
+  updateNotes: '',
+  updateMandatory: false,
+  updateActive: false,
 };

@@ -1,5 +1,20 @@
 import { isValidHttpUrl } from './validators';
 
+export interface NativeAppInfo {
+  versionCode: number;
+  versionName: string;
+}
+
+export interface ApkDownloadProgress {
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
+interface PluginListenerHandle {
+  remove: () => Promise<void> | void;
+}
+
 interface NativePlayerPluginBridge {
   play(options: {
     url: string;
@@ -8,6 +23,14 @@ interface NativePlayerPluginBridge {
     coverFit?: boolean;
   }): Promise<{ launched: boolean }>;
   fetchText?(options: { url: string }): Promise<{ status: number; body: string; finalUrl?: string }>;
+  getAppInfo?(): Promise<NativeAppInfo>;
+  downloadAndInstallApk?(options: {
+    url: string;
+  }): Promise<{ status: 'permission_required' | 'installer_launched' }>;
+  addListener?(
+    eventName: 'apkDownloadProgress',
+    listenerFunc: (data: ApkDownloadProgress) => void,
+  ): Promise<PluginListenerHandle> | PluginListenerHandle;
   isAvailable(): Promise<{ available: boolean; engine?: string }>;
 }
 
@@ -29,6 +52,67 @@ function getBridge(): NativePlayerPluginBridge | null {
 
 export function isNativeExoPlayerAvailable(): boolean {
   return Boolean(getBridge());
+}
+
+export async function getNativeAppInfo(): Promise<NativeAppInfo | null> {
+  const bridge = getBridge();
+  if (!bridge?.getAppInfo) return null;
+  try {
+    const info = await bridge.getAppInfo();
+    if (!info || typeof info.versionCode !== 'number') return null;
+    return {
+      versionCode: Math.max(0, Math.trunc(info.versionCode)),
+      versionName: typeof info.versionName === 'string' ? info.versionName : '1.0.0',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadAndInstallNativeApk(
+  url: string,
+): Promise<'permission_required' | 'installer_launched' | 'unsupported'> {
+  const bridge = getBridge();
+  if (!bridge?.downloadAndInstallApk) return 'unsupported';
+  const trimmed = url.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Link de atualização inválido.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Por segurança, o link do APK precisa começar com https://.');
+  }
+  const result = await bridge.downloadAndInstallApk({ url: trimmed });
+  return result?.status === 'permission_required' ? 'permission_required' : 'installer_launched';
+}
+
+export function subscribeApkDownloadProgress(
+  onProgress: (progress: ApkDownloadProgress) => void,
+): () => void {
+  const bridge = getBridge();
+  if (!bridge?.addListener) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+  const maybePromise = bridge.addListener('apkDownloadProgress', (data) => {
+    if (!cancelled && data) onProgress(data);
+  });
+  Promise.resolve(maybePromise)
+    .then((h) => {
+      if (cancelled) {
+        void h?.remove?.();
+      } else {
+        handle = h ?? null;
+      }
+    })
+    .catch(() => {
+      // Ignore listener setup errors on older APKs
+    });
+  return () => {
+    cancelled = true;
+    void handle?.remove?.();
+  };
 }
 
 export async function fetchTextWithNativeAndroid(url: string): Promise<string | null> {

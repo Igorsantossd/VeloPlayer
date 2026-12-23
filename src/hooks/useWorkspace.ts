@@ -38,6 +38,7 @@ import {
   getTodayIso,
   isValidBackdropUrl,
   isValidHttpUrl,
+  isValidOptionalHttpsUrl,
   isValidOptionalHttpUrl,
   normalizeMacInput,
 } from '../lib/validators';
@@ -87,6 +88,15 @@ export interface GlobalPlaylistDraft {
   globalOutput: PlaylistOutput;
 }
 
+export interface AppUpdateDraft {
+  latestVersionCode: number;
+  latestVersionName: string;
+  apkDownloadUrl: string;
+  updateNotes: string;
+  updateMandatory: boolean;
+  updateActive: boolean;
+}
+
 function resolveDeviceSyncUrls(
   branding: Pick<
     WorkspaceBranding,
@@ -117,6 +127,11 @@ function normalizeLayoutTheme(value?: string): LayoutTheme {
   return value === 'classic' || value === 'compact' ? value : 'hub';
 }
 
+function normalizeVersionCode(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  return Math.max(0, Math.min(SCHEMA_LIMITS.VERSION_CODE_MAX, Math.trunc(value)));
+}
+
 function buildDeviceConfigPayload(
   ownerId: string,
   branding: Pick<
@@ -136,6 +151,12 @@ function buildDeviceConfigPayload(
     | 'announcementTitle'
     | 'announcementBody'
     | 'announcementActive'
+    | 'latestVersionCode'
+    | 'latestVersionName'
+    | 'apkDownloadUrl'
+    | 'updateNotes'
+    | 'updateMandatory'
+    | 'updateActive'
   >,
   serverDns: string,
   playlistUrl: string,
@@ -160,6 +181,12 @@ function buildDeviceConfigPayload(
     announcementTitle: (branding.announcementTitle ?? '').slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
     announcementBody: (branding.announcementBody ?? '').slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX),
     announcementActive: Boolean(branding.announcementActive),
+    latestVersionCode: normalizeVersionCode(branding.latestVersionCode),
+    latestVersionName: (branding.latestVersionName ?? '1.0.0').slice(0, SCHEMA_LIMITS.VERSION_NAME_MAX),
+    apkDownloadUrl: (branding.apkDownloadUrl ?? '').slice(0, SCHEMA_LIMITS.APK_URL_MAX),
+    updateNotes: (branding.updateNotes ?? '').slice(0, SCHEMA_LIMITS.UPDATE_NOTES_MAX),
+    updateMandatory: Boolean(branding.updateMandatory),
+    updateActive: Boolean(branding.updateActive),
     updatedAt: serverTimestamp(),
   };
 }
@@ -454,6 +481,21 @@ export function useWorkspace() {
               SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX,
             ),
             announcementActive: Boolean(effectiveBranding.announcementActive),
+            latestVersionCode: normalizeVersionCode(effectiveBranding.latestVersionCode),
+            latestVersionName: (effectiveBranding.latestVersionName ?? '1.0.0').slice(
+              0,
+              SCHEMA_LIMITS.VERSION_NAME_MAX,
+            ),
+            apkDownloadUrl: (effectiveBranding.apkDownloadUrl ?? '').slice(
+              0,
+              SCHEMA_LIMITS.APK_URL_MAX,
+            ),
+            updateNotes: (effectiveBranding.updateNotes ?? '').slice(
+              0,
+              SCHEMA_LIMITS.UPDATE_NOTES_MAX,
+            ),
+            updateMandatory: Boolean(effectiveBranding.updateMandatory),
+            updateActive: Boolean(effectiveBranding.updateActive),
             ...globalFields,
             createdAt: serverTimestamp(),
           });
@@ -490,6 +532,104 @@ export function useWorkspace() {
         await batch.commit();
         setBranding(mergedBranding);
         return syncedCount;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [uid, devices, effectiveBranding],
+  );
+
+  const saveAppUpdate = useCallback(
+    async (draft: AppUpdateDraft) => {
+      if (!uid) throw new Error('Faça login para publicar uma atualização do app.');
+      const latestVersionCode = normalizeVersionCode(draft.latestVersionCode);
+      if (latestVersionCode < 1) {
+        throw new Error('O número da versão deve ser um inteiro igual ou maior que 1.');
+      }
+      const latestVersionName = draft.latestVersionName.trim().slice(0, SCHEMA_LIMITS.VERSION_NAME_MAX);
+      if (!latestVersionName) {
+        throw new Error('Informe o nome da versão (ex.: 1.2.0).');
+      }
+      const apkDownloadUrl = draft.apkDownloadUrl.trim();
+      if (!isValidOptionalHttpsUrl(apkDownloadUrl, SCHEMA_LIMITS.APK_URL_MAX)) {
+        throw new Error('O link direto do APK precisa começar com https://.');
+      }
+      if (draft.updateActive && !apkDownloadUrl) {
+        throw new Error('Informe o link HTTPS direto do APK antes de ativar a atualização.');
+      }
+      const updateNotes = draft.updateNotes.trim().slice(0, SCHEMA_LIMITS.UPDATE_NOTES_MAX);
+
+      const path = `workspaces/${uid}`;
+      const ref = doc(db, 'workspaces', uid);
+      try {
+        const existing = await getDoc(ref);
+        const updateFields = {
+          latestVersionCode,
+          latestVersionName,
+          apkDownloadUrl,
+          updateNotes,
+          updateMandatory: Boolean(draft.updateMandatory),
+          updateActive: Boolean(draft.updateActive),
+          updatedAt: serverTimestamp(),
+        };
+        const mergedBranding: WorkspaceBranding = {
+          ...effectiveBranding,
+          latestVersionCode,
+          latestVersionName,
+          apkDownloadUrl,
+          updateNotes,
+          updateMandatory: Boolean(draft.updateMandatory),
+          updateActive: Boolean(draft.updateActive),
+        };
+
+        const batch = writeBatch(db);
+        if (existing.exists()) {
+          batch.update(ref, updateFields);
+        } else {
+          batch.set(ref, {
+            ownerId: uid,
+            appName: effectiveBranding.appName,
+            tagline: effectiveBranding.tagline,
+            logoUrl: effectiveBranding.logoUrl,
+            backdropUrl: effectiveBranding.backdropUrl,
+            accentColor: effectiveBranding.accentColor,
+            supportContact: effectiveBranding.supportContact,
+            disclaimerText: effectiveBranding.disclaimerText,
+            layoutTheme: normalizeLayoutTheme(effectiveBranding.layoutTheme),
+            announcementTitle: (effectiveBranding.announcementTitle ?? '').slice(
+              0,
+              SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX,
+            ),
+            announcementBody: (effectiveBranding.announcementBody ?? '').slice(
+              0,
+              SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX,
+            ),
+            announcementActive: Boolean(effectiveBranding.announcementActive),
+            ...updateFields,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        let pushedCount = 0;
+        for (const device of devices.slice(0, 200)) {
+          const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+          batch.set(
+            doc(db, 'deviceConfigs', hash),
+            buildDeviceConfigPayload(
+              uid,
+              mergedBranding,
+              device.serverDnsSnapshot,
+              device.playlistUrl,
+              device.status,
+              device.expiresAt,
+            ),
+          );
+          pushedCount += 1;
+        }
+
+        await batch.commit();
+        setBranding(mergedBranding);
+        return pushedCount;
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
@@ -908,6 +1048,7 @@ export function useWorkspace() {
     playlists,
     saveBranding,
     saveGlobalPlaylist,
+    saveAppUpdate,
     createServer,
     updateServer,
     deleteServer,
