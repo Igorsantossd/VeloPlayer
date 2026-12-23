@@ -258,6 +258,7 @@ export function MediaPlayerView({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [volumePct, setVolumePct] = useState(100);
   const [buffering, setBuffering] = useState(false);
   const [playbackError, setPlaybackError] = useState('');
   const [coverFit, setCoverFit] = useState(true);
@@ -1618,6 +1619,43 @@ export function MediaPlayerView({
                           style={{ backgroundColor: accent.primary }}
                         >
                           {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = videoRef.current;
+                            if (!v) return;
+                            const next = Math.max(0, Math.round((v.volume - 0.1) * 10) / 10);
+                            v.volume = next;
+                            v.muted = next === 0;
+                            setIsMuted(next === 0);
+                            setVolumePct(Math.round(next * 100));
+                            bumpHudVisibility();
+                          }}
+                          aria-label="Diminuir volume"
+                          className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.1] hover:border-cyan-400/40 text-white font-mono text-lg font-bold flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          −
+                        </button>
+                        <span className="font-mono text-xs font-semibold text-cyan-300 tabular-nums min-w-[38px] text-center">
+                          {isMuted ? 0 : volumePct}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = videoRef.current;
+                            if (!v) return;
+                            const next = Math.min(1, Math.round((v.volume + 0.1) * 10) / 10);
+                            v.volume = next;
+                            v.muted = false;
+                            setIsMuted(false);
+                            setVolumePct(Math.round(next * 100));
+                            bumpHudVisibility();
+                          }}
+                          aria-label="Aumentar volume"
+                          className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.1] hover:border-cyan-400/40 text-white font-mono text-lg font-bold flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          +
                         </button>
                         <button
                           type="button"

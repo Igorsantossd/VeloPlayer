@@ -1,13 +1,17 @@
 package com.veloplayer.app;
 
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -105,14 +109,35 @@ public class NativePlayerActivity extends AppCompatActivity {
     private ExoPlayer player;
     private PlayerView playerView;
     private LinearLayout topBar;
+    private LinearLayout bottomHudContainer;
     private LinearLayout epgBottomBar;
     private LinearLayout loadingOverlay;
     private LinearLayout errorOverlay;
     private TextView errorMessageView;
     private TextView subtitleView;
     private TextView resolutionBadgeView;
+    private TextView volumeLabelView;
+    private TextView vodTimeView;
+    private Button playPauseButton;
+    private Button muteButton;
     private Button resizeButton;
     private Button retryButton;
+
+    private AudioManager audioManager;
+    private boolean isMutedState = false;
+    private int volumeBeforeMute = -1;
+    private boolean hudVisible = true;
+    private final Handler hudHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hideHudRunnable = this::hideHud;
+    private final Runnable progressTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            updateVodTimeLabel();
+            if (hudVisible && !streamIsLive && player != null && !isFinishing() && !isDestroyed()) {
+                hudHandler.postDelayed(this, 1000);
+            }
+        }
+    };
 
     private String streamUrl = "";
     private String streamTitle = "Reprodução";
@@ -167,8 +192,12 @@ public class NativePlayerActivity extends AppCompatActivity {
         attempts = buildAttempts(streamUrl);
         currentAttemptIndex = 0;
 
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+
         buildLayout();
         enterImmersiveMode();
+        updateVolumeDisplay();
+        showHud();
 
         if (!isValidHttpUrl(streamUrl)) {
             showError("Endereço inválido. Use apenas links HTTP ou HTTPS.");
@@ -291,29 +320,14 @@ public class NativePlayerActivity extends AppCompatActivity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
-        playerView.setUseController(true);
-        playerView.setShowNextButton(false);
-        playerView.setShowPreviousButton(false);
-        playerView.setControllerShowTimeoutMs(3500);
+        // Disable legacy Media3 default controller & white seek/loading bar completely
+        playerView.setUseController(false);
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER);
         playerView.setResizeMode(RESIZE_MODES[resizeModeIndex]);
-        playerView.setControllerVisibilityListener(
-                (PlayerView.ControllerVisibilityListener) visibility -> {
-                    boolean showHud = errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE;
-                    if (topBar != null && showHud) {
-                        topBar.setVisibility(visibility);
-                    }
-                    if (epgBottomBar != null && showHud) {
-                        epgBottomBar.setVisibility(visibility);
-                    }
-                    if (visibility == View.GONE) {
-                        enterImmersiveMode();
-                    }
-                }
-        );
+        playerView.setOnClickListener(v -> toggleHud());
         root.addView(playerView);
 
-        // Sleek obsidian buffering overlay shown while locking onto stream
+        // Sleek obsidian buffering overlay shown while locking onto stream (no horizontal progress bar)
         loadingOverlay = new LinearLayout(this);
         loadingOverlay.setOrientation(LinearLayout.VERTICAL);
         loadingOverlay.setGravity(Gravity.CENTER);
@@ -327,10 +341,12 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         ProgressBar spinner = new ProgressBar(this);
         spinner.setIndeterminate(true);
-        spinner.getIndeterminateDrawable().setColorFilter(
-                Color.rgb(56, 189, 248),
-                android.graphics.PorterDuff.Mode.SRC_IN
-        );
+        if (spinner.getIndeterminateDrawable() != null) {
+            spinner.getIndeterminateDrawable().setColorFilter(
+                    Color.rgb(56, 189, 248),
+                    android.graphics.PorterDuff.Mode.SRC_IN
+            );
+        }
         LinearLayout.LayoutParams spinParams = new LinearLayout.LayoutParams(dp(42), dp(42));
         spinner.setLayoutParams(spinParams);
         loadingOverlay.addView(spinner);
@@ -508,7 +524,22 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         root.addView(topBar);
 
-        // Futuristic bottom EPG glass strip (shown above ExoPlayer's native transport bar when visible)
+        // Bottom futuristic container: optional EPG strip + sleek obsidian control dock (replaces legacy Media3 bar)
+        bottomHudContainer = new LinearLayout(this);
+        bottomHudContainer.setOrientation(LinearLayout.VERTICAL);
+        bottomHudContainer.setPadding(dp(16), dp(22), dp(16), dp(16));
+        GradientDrawable bottomGradient = new GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[] { Color.argb(238, 4, 7, 14), Color.argb(165, 4, 7, 14), Color.argb(0, 4, 7, 14) }
+        );
+        bottomHudContainer.setBackground(bottomGradient);
+        FrameLayout.LayoutParams bottomContainerParams = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+        );
+        bottomHudContainer.setLayoutParams(bottomContainerParams);
+
         if (!streamEpgNow.isEmpty() || !streamEpgNext.isEmpty()) {
             epgBottomBar = new LinearLayout(this);
             epgBottomBar.setOrientation(LinearLayout.VERTICAL);
@@ -518,13 +549,11 @@ public class NativePlayerActivity extends AppCompatActivity {
                     12,
                     Color.argb(95, 56, 189, 248)
             ));
-            FrameLayout.LayoutParams epgParams = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM
+            LinearLayout.LayoutParams epgParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
             );
-            int marginBottom = streamIsLive ? dp(58) : dp(96);
-            epgParams.setMargins(dp(18), 0, dp(18), marginBottom);
+            epgParams.setMargins(0, 0, 0, dp(10));
             epgBottomBar.setLayoutParams(epgParams);
 
             if (!streamEpgNow.isEmpty()) {
@@ -561,7 +590,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                 }
                 epgBottomBar.addView(nowRow);
 
-                // Sleek cyan EPG progress bar (weighted fill for consistent rendering across Android TV/phones)
+                // Sleek cyan EPG progress bar
                 LinearLayout.LayoutParams barRowParams = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         dp(3)
@@ -605,8 +634,143 @@ public class NativePlayerActivity extends AppCompatActivity {
                 epgBottomBar.addView(nextView);
             }
 
-            root.addView(epgBottomBar);
+            bottomHudContainer.addView(epgBottomBar);
         }
+
+        // Sleek futuristic control dock: Play/Pause + Volume − / % / + + Mute (+ optional VOD seek −10s / +10s)
+        LinearLayout controlDock = new LinearLayout(this);
+        controlDock.setOrientation(LinearLayout.HORIZONTAL);
+        controlDock.setGravity(Gravity.CENTER_VERTICAL);
+        controlDock.setPadding(dp(12), dp(8), dp(12), dp(8));
+        controlDock.setBackground(roundedBg(
+                Color.argb(228, 9, 15, 29),
+                14,
+                Color.argb(90, 56, 189, 248)
+        ));
+        controlDock.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        playPauseButton = makeActionButton("⏸", Color.rgb(14, 165, 233));
+        playPauseButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        playPauseButton.setPadding(0, 0, 0, 0);
+        playPauseButton.setGravity(Gravity.CENTER);
+        playPauseButton.setOnClickListener(v -> {
+            togglePlayPause();
+            scheduleHudHide();
+        });
+        LinearLayout.LayoutParams ppParams = new LinearLayout.LayoutParams(dp(50), dp(44));
+        ppParams.setMarginEnd(dp(10));
+        playPauseButton.setLayoutParams(ppParams);
+        controlDock.addView(playPauseButton);
+
+        Button volDownBtn = makeActionButton("−", Color.argb(215, 16, 24, 42));
+        volDownBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        volDownBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        volDownBtn.setPadding(0, 0, 0, 0);
+        volDownBtn.setGravity(Gravity.CENTER);
+        volDownBtn.setOnClickListener(v -> {
+            adjustVolume(-1);
+            scheduleHudHide();
+        });
+        LinearLayout.LayoutParams vdParams = new LinearLayout.LayoutParams(dp(48), dp(44));
+        vdParams.setMarginEnd(dp(6));
+        volDownBtn.setLayoutParams(vdParams);
+        controlDock.addView(volDownBtn);
+
+        volumeLabelView = new TextView(this);
+        volumeLabelView.setText("—%");
+        volumeLabelView.setTextColor(Color.rgb(125, 211, 252));
+        volumeLabelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        volumeLabelView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        volumeLabelView.setGravity(Gravity.CENTER);
+        volumeLabelView.setMinWidth(dp(44));
+        LinearLayout.LayoutParams vlParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        vlParams.setMarginEnd(dp(6));
+        volumeLabelView.setLayoutParams(vlParams);
+        controlDock.addView(volumeLabelView);
+
+        Button volUpBtn = makeActionButton("+", Color.argb(215, 16, 24, 42));
+        volUpBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        volUpBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        volUpBtn.setPadding(0, 0, 0, 0);
+        volUpBtn.setGravity(Gravity.CENTER);
+        volUpBtn.setOnClickListener(v -> {
+            adjustVolume(1);
+            scheduleHudHide();
+        });
+        LinearLayout.LayoutParams vuParams = new LinearLayout.LayoutParams(dp(48), dp(44));
+        vuParams.setMarginEnd(dp(8));
+        volUpBtn.setLayoutParams(vuParams);
+        controlDock.addView(volUpBtn);
+
+        muteButton = makeActionButton("Som", Color.argb(215, 16, 24, 42));
+        muteButton.setOnClickListener(v -> {
+            toggleMute();
+            scheduleHudHide();
+        });
+        LinearLayout.LayoutParams muteParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(44)
+        );
+        muteParams.setMarginEnd(dp(8));
+        muteButton.setLayoutParams(muteParams);
+        controlDock.addView(muteButton);
+
+        // Flexible spacer pushing right status/VOD buttons cleanly to the far edge
+        View spacer = new View(this);
+        controlDock.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        if (!streamIsLive) {
+            Button back10Btn = makeActionButton("−10s", Color.argb(215, 16, 24, 42));
+            back10Btn.setOnClickListener(v -> {
+                seekByMs(-10000L);
+                scheduleHudHide();
+            });
+            LinearLayout.LayoutParams b10Params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(44)
+            );
+            b10Params.setMarginEnd(dp(6));
+            back10Btn.setLayoutParams(b10Params);
+            controlDock.addView(back10Btn);
+
+            Button fwd10Btn = makeActionButton("+10s", Color.argb(215, 16, 24, 42));
+            fwd10Btn.setOnClickListener(v -> {
+                seekByMs(10000L);
+                scheduleHudHide();
+            });
+            LinearLayout.LayoutParams f10Params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(44)
+            );
+            f10Params.setMarginEnd(dp(10));
+            fwd10Btn.setLayoutParams(f10Params);
+            controlDock.addView(fwd10Btn);
+
+            vodTimeView = new TextView(this);
+            vodTimeView.setText("00:00");
+            vodTimeView.setTextColor(Color.rgb(203, 213, 225));
+            vodTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            vodTimeView.setTypeface(Typeface.MONOSPACE);
+            vodTimeView.setMaxLines(1);
+            controlDock.addView(vodTimeView);
+        } else {
+            TextView liveBadge = new TextView(this);
+            liveBadge.setText("AO VIVO");
+            liveBadge.setTextColor(Color.rgb(56, 189, 248));
+            liveBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            liveBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            liveBadge.setPadding(dp(8), 0, dp(4), 0);
+            controlDock.addView(liveBadge);
+        }
+
+        bottomHudContainer.addView(controlDock);
+        root.addView(bottomHudContainer);
 
         // Keep controls safely inside camera cutouts, notches, and TV overscan edges
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -623,11 +787,13 @@ public class NativePlayerActivity extends AppCompatActivity {
                         dp(18)
                 );
             }
-            if (epgBottomBar != null) {
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) epgBottomBar.getLayoutParams();
-                int marginBottom = streamIsLive ? dp(58) : dp(96);
-                lp.setMargins(dp(18) + safe.left, 0, dp(18) + safe.right, marginBottom + safe.bottom);
-                epgBottomBar.setLayoutParams(lp);
+            if (bottomHudContainer != null) {
+                bottomHudContainer.setPadding(
+                        baseH + safe.left,
+                        dp(22),
+                        baseH + safe.right,
+                        baseV + safe.bottom
+                );
             }
             if (errorOverlay != null) {
                 errorOverlay.setPadding(
@@ -641,6 +807,149 @@ public class NativePlayerActivity extends AppCompatActivity {
         });
 
         setContentView(root);
+    }
+
+    private void showHud() {
+        hudVisible = true;
+        if (topBar != null) {
+            topBar.setVisibility(View.VISIBLE);
+        }
+        if (bottomHudContainer != null && (errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE)) {
+            bottomHudContainer.setVisibility(View.VISIBLE);
+        }
+        updateVolumeDisplay();
+        updateVodTimeLabel();
+        hudHandler.removeCallbacks(progressTickRunnable);
+        if (!streamIsLive) {
+            hudHandler.postDelayed(progressTickRunnable, 1000);
+        }
+        scheduleHudHide();
+    }
+
+    private void hideHud() {
+        if (errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE) {
+            return;
+        }
+        if (player != null && !player.isPlaying()) {
+            return;
+        }
+        hudVisible = false;
+        hudHandler.removeCallbacks(progressTickRunnable);
+        if (topBar != null) {
+            topBar.setVisibility(View.GONE);
+        }
+        if (bottomHudContainer != null) {
+            bottomHudContainer.setVisibility(View.GONE);
+        }
+        enterImmersiveMode();
+    }
+
+    private void toggleHud() {
+        if (errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE) {
+            return;
+        }
+        if (hudVisible) {
+            hideHud();
+        } else {
+            showHud();
+        }
+    }
+
+    private void scheduleHudHide() {
+        hudHandler.removeCallbacks(hideHudRunnable);
+        if (player == null || player.isPlaying()) {
+            hudHandler.postDelayed(hideHudRunnable, 3600);
+        }
+    }
+
+    private void togglePlayPause() {
+        if (player == null) return;
+        if (player.isPlaying()) {
+            player.pause();
+            if (playPauseButton != null) {
+                playPauseButton.setText("▶");
+            }
+            hudHandler.removeCallbacks(hideHudRunnable);
+        } else {
+            player.play();
+            if (playPauseButton != null) {
+                playPauseButton.setText("⏸");
+            }
+            scheduleHudHide();
+        }
+    }
+
+    private void adjustVolume(int direction) {
+        if (audioManager == null) return;
+        int current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int max = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        int next = Math.max(0, Math.min(max, current + direction));
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
+        isMutedState = (next == 0);
+        updateVolumeDisplay();
+    }
+
+    private void toggleMute() {
+        if (audioManager == null) return;
+        int current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int max = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        if (!isMutedState && current > 0) {
+            volumeBeforeMute = current;
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+            isMutedState = true;
+        } else {
+            int restore = volumeBeforeMute > 0 ? volumeBeforeMute : Math.max(1, Math.round(max * 0.5f));
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.min(max, restore), 0);
+            isMutedState = false;
+        }
+        updateVolumeDisplay();
+    }
+
+    private void updateVolumeDisplay() {
+        if (audioManager == null) return;
+        int current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int max = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        int pct = Math.round((current * 100f) / max);
+        isMutedState = (current == 0);
+        if (volumeLabelView != null) {
+            volumeLabelView.setText(pct + "%");
+        }
+        if (muteButton != null) {
+            muteButton.setText(isMutedState ? "Mudo" : "Som");
+        }
+    }
+
+    private void seekByMs(long deltaMs) {
+        if (player == null || player.isCurrentMediaItemLive()) return;
+        long duration = player.getDuration();
+        long target = Math.max(0L, player.getCurrentPosition() + deltaMs);
+        if (duration > 0) {
+            target = Math.min(duration, target);
+        }
+        player.seekTo(target);
+        updateVodTimeLabel();
+    }
+
+    private void updateVodTimeLabel() {
+        if (vodTimeView == null || player == null || streamIsLive) return;
+        long pos = Math.max(0L, player.getCurrentPosition());
+        long dur = player.getDuration();
+        if (dur > 0) {
+            vodTimeView.setText(formatDurationMs(pos) + " / " + formatDurationMs(dur));
+        } else {
+            vodTimeView.setText(formatDurationMs(pos));
+        }
+    }
+
+    private String formatDurationMs(long ms) {
+        long totalSec = Math.max(0L, ms / 1000L);
+        long hours = totalSec / 3600L;
+        long minutes = (totalSec % 3600L) / 60L;
+        long seconds = totalSec % 60L;
+        if (hours > 0) {
+            return String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
+        }
+        return String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds);
     }
 
     private void restartFromFirstAttempt() {
@@ -792,6 +1101,20 @@ public class NativePlayerActivity extends AppCompatActivity {
                     if (loadingOverlay != null) {
                         loadingOverlay.setVisibility(View.GONE);
                     }
+                }
+            }
+
+            @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                if (playPauseButton != null) {
+                    playPauseButton.setText(isPlaying ? "⏸" : "▶");
+                }
+                if (isPlaying) {
+                    if (hudVisible) {
+                        scheduleHudHide();
+                    }
+                } else {
+                    hudHandler.removeCallbacks(hideHudRunnable);
                 }
             }
 
@@ -1057,6 +1380,8 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private void showError(String message) {
+        hudHandler.removeCallbacks(hideHudRunnable);
+        hudHandler.removeCallbacks(progressTickRunnable);
         if (loadingOverlay != null) {
             loadingOverlay.setVisibility(View.GONE);
         }
@@ -1069,8 +1394,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (topBar != null) {
             topBar.setVisibility(View.VISIBLE);
         }
-        if (epgBottomBar != null) {
-            epgBottomBar.setVisibility(View.GONE);
+        if (bottomHudContainer != null) {
+            bottomHudContainer.setVisibility(View.GONE);
         }
         if (retryButton != null) {
             retryButton.requestFocus();
@@ -1083,18 +1408,37 @@ public class NativePlayerActivity extends AppCompatActivity {
             finish();
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            adjustVolume(1);
+            showHud();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            adjustVolume(-1);
+            showHud();
+            return true;
+        }
         if (errorOverlay != null && errorOverlay.getVisibility() == View.VISIBLE) {
             return super.onKeyDown(keyCode, event);
+        }
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
+            togglePlayPause();
+            showHud();
+            return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
                 || keyCode == KeyEvent.KEYCODE_ENTER
                 || keyCode == KeyEvent.KEYCODE_MENU
                 || keyCode == KeyEvent.KEYCODE_DPAD_UP
                 || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (playerView != null && !playerView.isControllerFullyVisible()) {
-                playerView.showController();
+            if (!hudVisible) {
+                showHud();
+                if (playPauseButton != null) {
+                    playPauseButton.requestFocus();
+                }
                 return true;
             }
+            scheduleHudHide();
         }
         return super.onKeyDown(keyCode, event);
     }
@@ -1107,6 +1451,8 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     private void releasePlayer() {
         probeGeneration++;
+        hudHandler.removeCallbacks(hideHudRunnable);
+        hudHandler.removeCallbacks(progressTickRunnable);
         if (player != null) {
             if (!player.isCurrentMediaItemLive()) {
                 savedPositionMs = Math.max(0L, player.getCurrentPosition());
@@ -1131,6 +1477,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         enterImmersiveMode();
+        updateVolumeDisplay();
         if (player == null) {
             initPlayer();
         }
@@ -1139,6 +1486,8 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        hudHandler.removeCallbacks(hideHudRunnable);
+        hudHandler.removeCallbacks(progressTickRunnable);
         if (player != null) {
             player.pause();
         }
