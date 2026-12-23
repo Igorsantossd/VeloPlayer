@@ -49,8 +49,9 @@ import { BrandingView } from './components/BrandingView';
 import { AppUpdatesView } from './components/AppUpdatesView';
 
 const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
+const IS_ADMIN_ONLY_APP = import.meta.env.VITE_APP_MODE === 'admin';
 
-const NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] = [
+const ALL_NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] = [
   { key: 'overview', label: 'Visão geral', icon: LayoutDashboard },
   { key: 'devices', label: 'Dispositivos', icon: Tv },
   { key: 'servers', label: 'Servidores / DNS', icon: Server },
@@ -59,6 +60,10 @@ const NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] 
   { key: 'updates', label: 'Atualização do App', icon: ArrowUpCircle },
   { key: 'player', label: 'Prévia do player', icon: MonitorPlay },
 ];
+
+const NAV_ITEMS = IS_ADMIN_ONLY_APP
+  ? ALL_NAV_ITEMS.filter((item) => item.key !== 'player')
+  : ALL_NAV_ITEMS;
 
 type SyncState = 'idle' | 'syncing' | 'linked' | 'unlinked' | 'error';
 
@@ -628,7 +633,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
     );
   }
 
-  if ((!workspace.user || !workspace.emailVerified) && previewPlayerMode) {
+  if ((!workspace.user || !workspace.emailVerified) && previewPlayerMode && !IS_ADMIN_ONLY_APP) {
     return (
       <div className="min-h-[100dvh] bg-[#0B0E14] text-slate-100 flex flex-col">
         <header className="sticky top-0 z-30 h-14 px-4 md:px-8 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex items-center justify-between gap-4">
@@ -669,6 +674,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
     return (
       <AuthGate
         deviceIdentity={deviceIdentity}
+        adminOnly={IS_ADMIN_ONLY_APP}
         onOpenDevicePlayer={() => setPreviewPlayerMode(true)}
       />
     );
@@ -960,7 +966,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
             />
           )}
 
-          {section === 'player' && (
+          {section === 'player' && !IS_ADMIN_ONLY_APP && (
             <MediaPlayerView
               branding={workspace.branding}
               savedPlaylists={workspace.playlists}

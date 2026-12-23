@@ -12,11 +12,12 @@ import { BrandLogo } from './BrandLogo';
 interface AuthGateProps {
   deviceIdentity: DeviceIdentity;
   onOpenDevicePlayer: () => void;
+  adminOnly?: boolean;
 }
 
 type AuthMode = 'login' | 'reset';
 
-export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) {
+export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -61,6 +62,125 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer }: AuthGateProps) 
       setSubmitting(false);
     }
   };
+
+  if (adminOnly) {
+    return (
+      <div className="relative min-h-[100dvh] bg-[#0B0E14] text-slate-100 flex items-center justify-center p-5 pt-safe pb-safe">
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(circle at 20% 18%, rgba(2,132,199,0.16), transparent 48%), radial-gradient(circle at 82% 85%, rgba(217,119,6,0.1), transparent 48%)',
+          }}
+        />
+
+        <div className="relative z-10 w-full max-w-sm bg-[#121620] border border-[#232A3B] rounded-2xl p-6 space-y-5">
+          <div className="flex flex-col items-center text-center gap-2.5">
+            <BrandLogo appName="VeloPlayer Admin" accentPrimary="#0284c7" size="lg" />
+            <div>
+              <h1 className="font-display text-xl font-bold text-white tracking-tight">
+                VeloPlayer Admin
+              </h1>
+              <p className="text-xs text-slate-400 mt-1">
+                Gerencie dispositivos, DNS, layout e atualizações.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <div>
+              <label htmlFor="admin-apk-email" className="block text-xs font-medium text-slate-300 mb-1">
+                E-mail do administrador
+              </label>
+              <input
+                id="admin-apk-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="admin@seudominio.com"
+                className="w-full min-h-[44px] bg-[#0B0E14] border border-[#232A3B] focus:border-sky-500 rounded-lg px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+              />
+            </div>
+
+            {mode !== 'reset' && (
+              <div>
+                <label
+                  htmlFor="admin-apk-password"
+                  className="block text-xs font-medium text-slate-300 mb-1"
+                >
+                  Senha
+                </label>
+                <input
+                  id="admin-apk-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Digite sua senha"
+                  className="w-full min-h-[44px] bg-[#0B0E14] border border-[#232A3B] focus:border-sky-500 rounded-lg px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {error && (
+              <p className="text-xs text-rose-400 leading-relaxed" role="alert">
+                {error}
+              </p>
+            )}
+
+            {notice && (
+              <p className="text-xs text-emerald-400 leading-relaxed" role="status">
+                {notice}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              {submitting
+                ? 'Aguarde...'
+                : mode === 'reset'
+                  ? 'Enviar link de recuperação'
+                  : 'Entrar no painel'}
+            </button>
+
+            {mode === 'login' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('reset');
+                  setError('');
+                  setNotice('');
+                }}
+                className="w-full min-h-[38px] text-center text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Esqueci minha senha
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                  setNotice('');
+                }}
+                className="w-full min-h-[38px] text-center text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Voltar para entrar
+              </button>
+            )}
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="relative min-h-[100dvh] bg-[#0B0E14] text-slate-100 flex flex-col">

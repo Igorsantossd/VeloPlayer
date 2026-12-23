@@ -1,0 +1,247 @@
+name: Build Admin Panel APK
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-admin-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Build admin-only web bundle for APK
+        env:
+          VITE_APP_MODE: "admin"
+        run: npm run build:admin
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Configure pre-installed Android SDK
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "Android SDK directory not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          if [ -d "$SDK_DIR/cmdline-tools/latest/bin" ]; then
+            echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          fi
+          if [ -d "$SDK_DIR/platform-tools" ]; then
+            echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          fi
+
+      - name: Cache Android debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-admin-debug-keystore-${{ github.repository }}
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-admin-${{ runner.os }}-${{ hashFiles('.github/workflows/build-admin-apk.yml') }}
+          restore-keys: |
+            gradle-admin-${{ runner.os }}-
+
+      - name: Install Capacitor Android packages (pinned v7)
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Configure standalone Admin Android project
+        run: |
+          cp capacitor.admin.config.json capacitor.config.json
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
+
+          # Apply official VeloPlayer Admin icons
+          find android/app/src/main/res -type f -name "ic_launcher*" -delete
+          cp -r native-admin/res/. android/app/src/main/res/
+
+          node -e '
+            const fs = require("fs");
+
+            // 1. Patch AndroidManifest.xml (INTERNET + icons + portrait-friendly MainActivity)
+            const manifestFile = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestFile, "utf8");
+            if (!xml.includes("android.permission.INTERNET")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<uses-permission android:name="android.permission.INTERNET" />\n    <application$1`
+              );
+            }
+            if (!xml.includes("android:icon=")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:icon="@mipmap/ic_launcher"$1`
+              );
+            }
+            if (!xml.includes("android:roundIcon=")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:roundIcon="@mipmap/ic_launcher_round"$1`
+              );
+            }
+            if (/android:name="\.MainActivity"/.test(xml) && !/android:name="\.MainActivity"[^>]*android:screenOrientation=/.test(xml)) {
+              xml = xml.replace(
+                /(<activity[^>]*android:name="\.MainActivity")/,
+                `$1\n            android:screenOrientation="portrait"`
+              );
+            }
+            fs.writeFileSync(manifestFile, xml, "utf8");
+
+            // 2. Ensure Google and Maven Central repositories
+            const rootGradleFile = "android/build.gradle";
+            let rootGradle = fs.readFileSync(rootGradleFile, "utf8");
+            if (!rootGradle.includes("dl.google.com/dl/android/maven2")) {
+              rootGradle = rootGradle.replace(
+                /allprojects\s*\{\s*repositories\s*\{/,
+                `allprojects {\n    repositories {\n        maven { url "https://dl.google.com/dl/android/maven2/" }\n        google()\n        mavenCentral()`
+              );
+              fs.writeFileSync(rootGradleFile, rootGradle, "utf8");
+            }
+
+            // 3. Configure optional release signing and monotonic versionCode
+            const appGradleFile = "android/app/build.gradle";
+            let gradle = fs.readFileSync(appGradleFile, "utf8");
+            if (!gradle.includes("signingConfigs")) {
+              const signingBlock = [
+                "    signingConfigs {",
+                "        release {",
+                "            def ksPath = System.getenv(\"ADMIN_KEYSTORE_PATH\")",
+                "            if (ksPath) {",
+                "                storeFile file(ksPath)",
+                "                storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
+                "                keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
+                "                keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+                "            }",
+                "        }",
+                "    }",
+                "",
+              ].join("\n");
+              gradle = gradle.replace(/(android\s*\{)/, `$1\n${signingBlock}`);
+              gradle = gradle.replace(
+                /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+                `$1\n            if (System.getenv("ADMIN_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            debuggable false`
+              );
+            }
+            const runNumber = Math.max(1, parseInt(process.env.GITHUB_RUN_NUMBER || "1", 10) || 1);
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${runNumber}`);
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "1.0.${runNumber}"`);
+            fs.writeFileSync(appGradleFile, gradle, "utf8");
+
+            // 4. Increase Gradle HTTP timeouts for reliable artifact downloads
+            const gradlePropsFile = "android/gradle.properties";
+            let props = fs.existsSync(gradlePropsFile) ? fs.readFileSync(gradlePropsFile, "utf8") : "";
+            if (!props.includes("http.connectionTimeout")) {
+              props += "\nsystemProp.org.gradle.internal.http.connectionTimeout=120000\n";
+              props += "systemProp.org.gradle.internal.http.socketTimeout=120000\n";
+              fs.writeFileSync(gradlePropsFile, props, "utf8");
+            }
+          '
+
+      - name: Accept Android SDK licenses and ensure target platform
+        run: |
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            COMPILE_SDK="$(grep -oE 'compileSdkVersion\s*=\s*[0-9]+' android/variables.gradle | grep -oE '[0-9]+' | head -n 1 || true)"
+            echo "Detected compileSdkVersion=$COMPILE_SDK"
+            if [ -n "$COMPILE_SDK" ] && [ ! -d "$ANDROID_SDK_ROOT/platforms/android-$COMPILE_SDK" ]; then
+              "$SDKMANAGER" "platforms;android-$COMPILE_SDK"
+            fi
+            if [ -n "$COMPILE_SDK" ]; then
+              "$SDKMANAGER" "build-tools;${COMPILE_SDK}.0.0" || true
+            fi
+          fi
+
+      - name: Prepare optional release keystore from GitHub Secrets
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KS_FILE="$RUNNER_TEMP/veloplayer-admin-release.keystore"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+            echo "ADMIN_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "signed_release=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured from GitHub Secrets."
+          else
+            echo "signed_release=false" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets set — building debug APK fallback."
+          fi
+
+      - name: Build Admin APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          TASK="assembleDebug"
+          if [ "${{ steps.keystore.outputs.signed_release }}" = "true" ]; then
+            TASK="assembleRelease"
+          fi
+          set +e
+          ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          STATUS=${PIPESTATUS[0]}
+          if [ $STATUS -ne 0 ]; then
+            echo "=== Primeira tentativa falhou, tentando novamente ==="
+            ./gradlew "$TASK" --no-daemon --refresh-dependencies --stacktrace 2>&1 | tee /tmp/gradle-build.log
+            STATUS=${PIPESTATUS[0]}
+          fi
+          if [ $STATUS -ne 0 ]; then
+            echo "=== RESUMO DO ERRO ==="
+            grep -A 20 -E "FAILURE:|Could not resolve|Could not find|What went wrong:" /tmp/gradle-build.log | tail -n 60 || true
+            exit $STATUS
+          fi
+
+      - name: Upload signed release Admin APK artifact
+        if: steps.keystore.outputs.signed_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VeloPlayer-Admin-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
+
+      - name: Upload debug Admin APK artifact
+        if: steps.keystore.outputs.signed_release != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VeloPlayer-Admin-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
