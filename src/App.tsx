@@ -11,6 +11,7 @@ import {
   Menu,
   MonitorPlay,
   Palette,
+  QrCode,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -51,6 +52,7 @@ import { ServersView } from './components/ServersView';
 import { PlaylistsView } from './components/PlaylistsView';
 import { BrandingView } from './components/BrandingView';
 import { AppUpdatesView } from './components/AppUpdatesView';
+import { PixPaymentsView } from './components/PixPaymentsView';
 
 const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
 const IS_ADMIN_ONLY_APP = import.meta.env.VITE_APP_MODE === 'admin';
@@ -58,6 +60,7 @@ const IS_ADMIN_ONLY_APP = import.meta.env.VITE_APP_MODE === 'admin';
 const ALL_NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] = [
   { key: 'overview', label: 'Visão geral', icon: LayoutDashboard },
   { key: 'devices', label: 'Dispositivos', icon: Tv },
+  { key: 'pix', label: 'PIX Automático', icon: QrCode },
   { key: 'servers', label: 'Servidores / DNS', icon: Server },
   { key: 'playlists', label: 'Playlists', icon: ListMusic },
   { key: 'branding', label: 'Marca', icon: Palette },
@@ -654,6 +657,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
   const [previewPlayerMode, setPreviewPlayerMode] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingPlayerUrl, setPendingPlayerUrl] = useState<string | null>(null);
+  const [pixPreselectDeviceId, setPixPreselectDeviceId] = useState<string | null>(null);
   const [verifyFeedback, setVerifyFeedback] = useState('');
   const [checkingVerify, setCheckingVerify] = useState(false);
 
@@ -802,6 +806,11 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
   const handleOpenPlaylistInPlayer = (url: string) => {
     setPendingPlayerUrl(url);
     setSection('player');
+  };
+
+  const handleOpenPixForDevice = (deviceId: string) => {
+    setPixPreselectDeviceId(deviceId);
+    setSection('pix');
   };
 
   const navigate = (next: NavSection) => {
@@ -977,6 +986,23 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               onRenew={workspace.renewDevice}
               onToggleStatus={workspace.toggleDeviceStatus}
               onDelete={workspace.deleteDevice}
+              onOpenPix={handleOpenPixForDevice}
+            />
+          )}
+
+          {section === 'pix' && (
+            <PixPaymentsView
+              branding={workspace.branding}
+              devices={workspace.devices}
+              mercadoPagoConfig={workspace.mercadoPagoConfig}
+              pixPayments={workspace.pixPayments}
+              initialDeviceId={pixPreselectDeviceId}
+              onConsumeInitialDevice={() => setPixPreselectDeviceId(null)}
+              onSaveConfig={workspace.saveMercadoPagoConfig}
+              onGeneratePix={workspace.generatePixForDevice}
+              onSyncPayment={workspace.syncPixPaymentStatus}
+              onCancelPayment={workspace.cancelPixPayment}
+              onDeletePayment={workspace.deletePixPayment}
             />
           )}
 

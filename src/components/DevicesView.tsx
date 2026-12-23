@@ -6,6 +6,7 @@ import {
   Pencil,
   PlayCircle,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Trash2,
@@ -48,6 +49,7 @@ interface DevicesViewProps {
   onRenew: (device: ClientDevice, days: number) => Promise<void>;
   onToggleStatus: (device: ClientDevice) => Promise<void>;
   onDelete: (deviceId: string) => Promise<void>;
+  onOpenPix?: (deviceId: string) => void;
 }
 
 type FilterKey = 'all' | 'online' | ComputedDeviceState;
@@ -84,6 +86,7 @@ export function DevicesView({
   onRenew,
   onToggleStatus,
   onDelete,
+  onOpenPix,
 }: DevicesViewProps) {
   const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
   const [search, setSearch] = useState('');
@@ -379,6 +382,17 @@ export function DevicesView({
                       >
                         +30d
                       </button>
+                      {onOpenPix && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPix(device.id)}
+                          aria-label="Gerar PIX"
+                          className="min-h-[40px] inline-flex items-center gap-1 px-2.5 text-xs font-medium text-emerald-300 bg-[#0B0E14] border border-emerald-500/35 hover:border-emerald-400 rounded-lg cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          PIX
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handleCopy(device)}
@@ -506,6 +520,18 @@ export function DevicesView({
                           >
                             +30d
                           </button>
+                          {onOpenPix && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenPix(device.id)}
+                              title="Gerar PIX automático"
+                              aria-label="Gerar PIX automático"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-300 hover:text-emerald-200 border border-emerald-500/35 hover:border-emerald-400 rounded cursor-pointer"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              PIX
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleCopy(device)}

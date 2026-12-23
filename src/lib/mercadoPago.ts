@@ -1,0 +1,146 @@
+import { auth } from './firebase';
+
+const API_BASE = String(import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return API_BASE ? `${API_BASE}${path}` : path;
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Faça login no painel para acessar o PIX automático.');
+  }
+  const idToken = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
+  };
+}
+
+async function postJson<T>(path: string, payload: Record<string, unknown>): Promise<T> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(apiUrl(path), {
+    method: 'POST',
+    headers,
+    cache: 'no-store',
+    body: JSON.stringify(payload),
+  });
+
+  const rawText = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      throw new Error(
+        'O servidor de pagamentos não está disponível neste endereço. Abra o painel web ou configure VITE_API_BASE_URL.',
+      );
+    }
+  }
+
+  if (!response.ok) {
+    const errMsg =
+      typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error.trim()
+        : `Falha na comunicação com o servidor (HTTP ${response.status}).`;
+    throw new Error(errMsg);
+  }
+
+  return parsed as T;
+}
+
+export interface MercadoPagoAccountInfo {
+  ok: boolean;
+  accountId: string;
+  nickname: string;
+  email: string;
+  siteId: string;
+}
+
+export interface MercadoPagoPixCreateResponse {
+  mpPaymentId: string;
+  status: string;
+  statusDetail: string;
+  transactionAmount: number;
+  qrCode: string;
+  qrCodeBase64: string;
+  ticketUrl: string;
+  expiresAt: string;
+  dateApproved: string;
+}
+
+export interface MercadoPagoPixStatusResponse {
+  mpPaymentId: string;
+  status: string;
+  statusDetail: string;
+  dateApproved: string;
+  transactionAmount: number;
+  externalReference: string;
+}
+
+export async function testMercadoPagoToken(accessToken: string): Promise<MercadoPagoAccountInfo> {
+  return postJson<MercadoPagoAccountInfo>('/api/mercadopago/test-token', { accessToken });
+}
+
+export async function createMercadoPagoPix(params: {
+  accessToken: string;
+  amount: number;
+  description: string;
+  payerEmail: string;
+  externalReference: string;
+  idempotencyKey: string;
+  expiresInMinutes?: number;
+}): Promise<MercadoPagoPixCreateResponse> {
+  return postJson<MercadoPagoPixCreateResponse>('/api/mercadopago/pix', params);
+}
+
+export async function fetchMercadoPagoPaymentStatus(
+  accessToken: string,
+  mpPaymentId: string,
+): Promise<MercadoPagoPixStatusResponse> {
+  return postJson<MercadoPagoPixStatusResponse>('/api/mercadopago/status', {
+    accessToken,
+    mpPaymentId,
+  });
+}
+
+export async function cancelMercadoPagoPayment(
+  accessToken: string,
+  mpPaymentId: string,
+): Promise<{ mpPaymentId: string; status: string }> {
+  return postJson<{ mpPaymentId: string; status: string }>('/api/mercadopago/cancel', {
+    accessToken,
+    mpPaymentId,
+  });
+}
+
+export function formatCurrencyBrl(cents: number): string {
+  const value = (Number.isFinite(cents) ? cents : 0) / 100;
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(value);
+}
+
+export function parseBrlToCents(input: string): number {
+  const cleaned = input.trim().replace(/[R$\s]/gi, '');
+  if (!cleaned) return 0;
+  const normalized = cleaned.includes(',')
+    ? cleaned.replace(/\./g, '').replace(',', '.')
+    : cleaned;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.round(parsed * 100);
+}
+
+export function isValidBase64Image(value: string): boolean {
+  if (!value || value.length < 32 || value.length > 30000) return false;
+  return /^[A-Za-z0-9+/=]+$/.test(value);
+}
+
+export function buildPixQrDataUrl(base64: string): string {
+  const compact = base64.replace(/\s+/g, '');
+  if (!isValidBase64Image(compact)) return '';
+  return `data:image/png;base64,${compact}`;
+}

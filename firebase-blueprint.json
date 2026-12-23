@@ -171,6 +171,89 @@
         "appMode": { "type": "string", "enum": ["player", "web"] }
       },
       "required": ["lastSeenAt", "sessionStartedAt", "sessionMinutes", "activeChannel", "appMode"]
+    },
+    "MercadoPagoConfig": {
+      "title": "MercadoPagoConfig",
+      "description": "Credenciais privadas do Mercado Pago e plano mensal padrão pertencentes exclusivamente ao administrador.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "accessToken": { "type": "string" },
+        "publicKey": { "type": "string" },
+        "webhookSecret": { "type": "string" },
+        "planTitle": { "type": "string" },
+        "monthlyPriceCents": { "type": "integer" },
+        "monthlyDays": { "type": "integer" },
+        "payerEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "enabled",
+        "accessToken",
+        "publicKey",
+        "webhookSecret",
+        "planTitle",
+        "monthlyPriceCents",
+        "monthlyDays",
+        "payerEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PixPayment": {
+      "title": "PixPayment",
+      "description": "Cobrança PIX gerada via API Mercado Pago com controle de renovação automática do dispositivo.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "clientName": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "mpPaymentId": { "type": "string" },
+        "planTitle": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "daysToAdd": { "type": "integer" },
+        "payerEmail": { "type": "string" },
+        "qrCode": { "type": "string" },
+        "qrCodeBase64": { "type": "string" },
+        "ticketUrl": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "cancelled", "expired", "rejected"]
+        },
+        "renewedApplied": { "type": "boolean" },
+        "previousExpiresAt": { "type": "string" },
+        "newExpiresAt": { "type": "string" },
+        "expiresAtIso": { "type": "string" },
+        "approvedAtIso": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "clientName",
+        "macAddress",
+        "mpPaymentId",
+        "planTitle",
+        "amountCents",
+        "daysToAdd",
+        "payerEmail",
+        "qrCode",
+        "qrCodeBase64",
+        "ticketUrl",
+        "status",
+        "renewedApplied",
+        "previousExpiresAt",
+        "newExpiresAt",
+        "expiresAtIso",
+        "approvedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "auth": {
@@ -192,6 +275,14 @@
     "/workspaces/{ownerId}/playlists/{playlistId}": {
       "schema": { "$ref": "#/entities/Playlist" },
       "description": "Playlists autorizadas cadastradas pelo administrador."
+    },
+    "/workspaces/{ownerId}/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/MercadoPagoConfig" },
+      "description": "Credenciais privadas de integração Mercado Pago (acesso exclusivo do administrador proprietário)."
+    },
+    "/workspaces/{ownerId}/pixPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PixPayment" },
+      "description": "Cobranças PIX e histórico de renovação automática de mensalidades."
     },
     "/deviceConfigs/{lookupHash}": {
       "schema": { "$ref": "#/entities/DeviceConfig" },

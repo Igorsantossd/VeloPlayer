@@ -348,6 +348,120 @@ service cloud.firestore {
           ]);
         allow delete: if isValidId(ownerId) && isValidId(playlistId) && isOwner(ownerId);
       }
+
+      match /integrations/{integrationId} {
+        allow get: if isValidId(ownerId) && integrationId == 'mercadopago' && isOwner(ownerId);
+        allow list: if false;
+        allow create: if isValidId(ownerId)
+          && integrationId == 'mercadopago'
+          && isOwner(ownerId)
+          && isValidMercadoPagoConfig(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId)
+          && integrationId == 'mercadopago'
+          && isOwner(ownerId)
+          && isValidMercadoPagoConfig(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'accessToken', 'publicKey', 'webhookSecret',
+            'planTitle', 'monthlyPriceCents', 'monthlyDays', 'payerEmail',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(ownerId) && integrationId == 'mercadopago' && isOwner(ownerId);
+      }
+
+      match /pixPayments/{paymentId} {
+        allow get: if isValidId(ownerId) && isValidId(paymentId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId)
+          && isValidId(paymentId)
+          && isOwner(ownerId)
+          && isValidPixPayment(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId)
+          && isValidId(paymentId)
+          && isOwner(ownerId)
+          && isValidPixPayment(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().mpPaymentId == existing().mpPaymentId
+          && incoming().deviceId == existing().deviceId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'renewedApplied', 'previousExpiresAt', 'newExpiresAt',
+            'approvedAtIso', 'updatedAt'
+          ]);
+        allow delete: if isValidId(ownerId) && isValidId(paymentId) && isOwner(ownerId);
+      }
+    }
+
+    function isValidMercadoPagoConfig(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'enabled', 'accessToken', 'publicKey', 'webhookSecret',
+          'planTitle', 'monthlyPriceCents', 'monthlyDays', 'payerEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'enabled', 'accessToken', 'publicKey', 'webhookSecret',
+          'planTitle', 'monthlyPriceCents', 'monthlyDays', 'payerEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.enabled is bool
+        && data.accessToken is string && data.accessToken.size() <= 300
+        && data.publicKey is string && data.publicKey.size() <= 200
+        && data.webhookSecret is string && data.webhookSecret.size() <= 200
+        && data.planTitle is string && data.planTitle.size() >= 1 && data.planTitle.size() <= 80
+        && data.monthlyPriceCents is int && data.monthlyPriceCents >= 100 && data.monthlyPriceCents <= 10000000
+        && data.monthlyDays is int && data.monthlyDays >= 1 && data.monthlyDays <= 3650
+        && data.payerEmail is string && data.payerEmail.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPixPayment(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'clientName', 'macAddress', 'mpPaymentId',
+          'planTitle', 'amountCents', 'daysToAdd', 'payerEmail',
+          'qrCode', 'qrCodeBase64', 'ticketUrl', 'status', 'renewedApplied',
+          'previousExpiresAt', 'newExpiresAt', 'expiresAtIso', 'approvedAtIso',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'clientName', 'macAddress', 'mpPaymentId',
+          'planTitle', 'amountCents', 'daysToAdd', 'payerEmail',
+          'qrCode', 'qrCodeBase64', 'ticketUrl', 'status', 'renewedApplied',
+          'previousExpiresAt', 'newExpiresAt', 'expiresAtIso', 'approvedAtIso',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.deviceId is string && isValidId(data.deviceId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 80
+        && data.macAddress is string && data.macAddress.size() == 17
+        && data.macAddress.matches('^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
+        && data.mpPaymentId is string && data.mpPaymentId.size() >= 4 && data.mpPaymentId.size() <= 32
+        && data.mpPaymentId.matches('^[0-9]+$')
+        && data.planTitle is string && data.planTitle.size() >= 1 && data.planTitle.size() <= 80
+        && data.amountCents is int && data.amountCents >= 100 && data.amountCents <= 10000000
+        && data.daysToAdd is int && data.daysToAdd >= 1 && data.daysToAdd <= 3650
+        && data.payerEmail is string && data.payerEmail.size() <= 160
+        && data.qrCode is string && data.qrCode.size() <= 2000
+        && data.qrCodeBase64 is string && data.qrCodeBase64.size() <= 30000
+        && isOptionalHttpsUrl(data.ticketUrl, 500)
+        && data.status in ['pending', 'approved', 'cancelled', 'expired', 'rejected']
+        && data.renewedApplied is bool
+        && data.previousExpiresAt is string && data.previousExpiresAt.size() <= 10
+        && data.previousExpiresAt.matches('^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.newExpiresAt is string && data.newExpiresAt.size() <= 10
+        && data.newExpiresAt.matches('^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.expiresAtIso is string && data.expiresAtIso.size() <= 40
+        && data.approvedAtIso is string && data.approvedAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
   }
 }

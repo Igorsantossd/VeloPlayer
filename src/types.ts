@@ -4,7 +4,15 @@ export type AccentKey = 'amber' | 'emerald' | 'sky' | 'rose' | 'teal' | 'slate';
 export type ServerStatus = 'active' | 'maintenance';
 export type DeviceStatus = 'active' | 'suspended';
 export type PlaylistOutput = 'm3u8' | 'ts';
-export type NavSection = 'player' | 'overview' | 'devices' | 'servers' | 'playlists' | 'branding' | 'updates';
+export type NavSection =
+  | 'player'
+  | 'overview'
+  | 'devices'
+  | 'pix'
+  | 'servers'
+  | 'playlists'
+  | 'branding'
+  | 'updates';
 
 export type LayoutTheme = 'hub' | 'classic' | 'compact';
 
@@ -108,6 +116,46 @@ export interface DevicePresenceRecord {
   appMode: 'player' | 'web';
 }
 
+export type PixPaymentStatus = 'pending' | 'approved' | 'cancelled' | 'expired' | 'rejected';
+
+export interface MercadoPagoConfig {
+  ownerId: string;
+  enabled: boolean;
+  accessToken: string;
+  publicKey: string;
+  webhookSecret: string;
+  planTitle: string;
+  monthlyPriceCents: number;
+  monthlyDays: number;
+  payerEmail: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PixPaymentRecord {
+  id: string;
+  ownerId: string;
+  deviceId: string;
+  clientName: string;
+  macAddress: string;
+  mpPaymentId: string;
+  planTitle: string;
+  amountCents: number;
+  daysToAdd: number;
+  payerEmail: string;
+  qrCode: string;
+  qrCodeBase64: string;
+  ticketUrl: string;
+  status: PixPaymentStatus;
+  renewedApplied: boolean;
+  previousExpiresAt: string;
+  newExpiresAt: string;
+  expiresAtIso: string;
+  approvedAtIso: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export type MediaSection = 'live' | 'movies' | 'series';
 
 export interface PlaylistItem {
@@ -145,6 +193,14 @@ export const SCHEMA_LIMITS = {
   APK_URL_MAX: 500,
   UPDATE_NOTES_MAX: 500,
   NOTES_MAX: 240,
+  MP_TOKEN_MAX: 300,
+  MP_PUBLIC_KEY_MAX: 200,
+  MP_WEBHOOK_SECRET_MAX: 200,
+  MP_PLAN_TITLE_MAX: 80,
+  MP_PAYER_EMAIL_MAX: 160,
+  PIX_QR_CODE_MAX: 2000,
+  PIX_QR_BASE64_MAX: 30000,
+  PIX_TICKET_URL_MAX: 500,
 } as const;
 
 export const SCHEMA_PATTERNS = {

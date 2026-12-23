@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -18,6 +18,11 @@ import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { computeDeviceLookupHash } from '../lib/deviceIdentity';
 import { fetchDevicesPresence } from '../lib/deviceSync';
 import {
+  cancelMercadoPagoPayment,
+  createMercadoPagoPix,
+  fetchMercadoPagoPaymentStatus,
+} from '../lib/mercadoPago';
+import {
   DEFAULT_BRANDING,
   SCHEMA_LIMITS,
   SCHEMA_PATTERNS,
@@ -26,6 +31,9 @@ import {
   type DevicePresenceRecord,
   type DeviceStatus,
   type LayoutTheme,
+  type MercadoPagoConfig,
+  type PixPaymentRecord,
+  type PixPaymentStatus,
   type PlaylistOutput,
   type SavedPlaylist,
   type ServerProfile,
@@ -98,6 +106,53 @@ export interface AppUpdateDraft {
   updateNotes: string;
   updateMandatory: boolean;
   updateActive: boolean;
+}
+
+export interface MercadoPagoConfigDraft {
+  enabled: boolean;
+  accessToken: string;
+  publicKey: string;
+  webhookSecret: string;
+  planTitle: string;
+  monthlyPriceCents: number;
+  monthlyDays: number;
+  payerEmail: string;
+}
+
+export interface GeneratePixDraft {
+  deviceId: string;
+  planTitle: string;
+  amountCents: number;
+  daysToAdd: number;
+  payerEmail: string;
+}
+
+export const DEFAULT_MERCADOPAGO_CONFIG: Omit<MercadoPagoConfig, 'ownerId'> = {
+  enabled: false,
+  accessToken: '',
+  publicKey: '',
+  webhookSecret: '',
+  planTitle: 'Pacote Mensal',
+  monthlyPriceCents: 3000,
+  monthlyDays: 30,
+  payerEmail: '',
+};
+
+function mapMpStatusToLocal(rawStatus: string): PixPaymentStatus {
+  switch (rawStatus.toLowerCase()) {
+    case 'approved':
+      return 'approved';
+    case 'cancelled':
+    case 'charged_back':
+    case 'refunded':
+      return 'cancelled';
+    case 'rejected':
+      return 'rejected';
+    case 'expired':
+      return 'expired';
+    default:
+      return 'pending';
+  }
 }
 
 function resolveDeviceSyncUrls(
@@ -204,8 +259,11 @@ export function useWorkspace() {
   const [servers, setServers] = useState<ServerProfile[]>([]);
   const [devices, setDevices] = useState<ClientDevice[]>([]);
   const [playlists, setPlaylists] = useState<SavedPlaylist[]>([]);
+  const [mercadoPagoConfig, setMercadoPagoConfig] = useState<MercadoPagoConfig | null>(null);
+  const [pixPayments, setPixPayments] = useState<PixPaymentRecord[]>([]);
   const [presenceMap, setPresenceMap] = useState<Map<string, DevicePresenceRecord>>(() => new Map());
   const [loadingPresence, setLoadingPresence] = useState(false);
+  const checkingPixRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
@@ -216,6 +274,8 @@ export function useWorkspace() {
         setServers([]);
         setDevices([]);
         setPlaylists([]);
+        setMercadoPagoConfig(null);
+        setPixPayments([]);
         setPresenceMap(new Map());
         setLoadingData(false);
       }
@@ -315,17 +375,67 @@ export function useWorkspace() {
       (error) => handleFirestoreError(error, OperationType.LIST, playlistsPath),
     );
 
+    const mpPath = `workspaces/${uid}/integrations/mercadopago`;
+    (async () => {
+      try {
+        const snap = await getDoc(doc(db, 'workspaces', uid, 'integrations', 'mercadopago'));
+        if (cancelled) return;
+        if (snap.exists()) {
+          setMercadoPagoConfig(snap.data() as MercadoPagoConfig);
+        } else {
+          setMercadoPagoConfig({
+            ownerId: uid,
+            ...DEFAULT_MERCADOPAGO_CONFIG,
+          });
+        }
+      } catch (error) {
+        if (!cancelled) {
+          handleFirestoreError(error, OperationType.GET, mpPath);
+        }
+      }
+    })();
+
+    const pixPath = `workspaces/${uid}/pixPayments`;
+    const pixQuery = query(
+      collection(db, pixPath),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+    const unsubPix = onSnapshot(
+      pixQuery,
+      (snapshot) => {
+        const list: PixPaymentRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as Omit<PixPaymentRecord, 'id'>),
+          id: d.id,
+        }));
+        list.sort((a, b) => {
+          const at = a.createdAt?.toMillis?.() ?? 0;
+          const bt = b.createdAt?.toMillis?.() ?? 0;
+          if (bt !== at) return bt - at;
+          return b.id.localeCompare(a.id);
+        });
+        setPixPayments(list);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, pixPath),
+    );
+
     return () => {
       cancelled = true;
       unsubServers();
       unsubDevices();
       unsubPlaylists();
+      unsubPix();
     };
   }, [authReady, uid, emailVerified]);
 
   const effectiveBranding: WorkspaceBranding = branding ?? {
     ownerId: uid ?? 'local',
     ...DEFAULT_BRANDING,
+  };
+
+  const effectiveMercadoPago: MercadoPagoConfig = mercadoPagoConfig ?? {
+    ownerId: uid ?? 'local',
+    ...DEFAULT_MERCADOPAGO_CONFIG,
   };
 
   const refreshPresence = useCallback(async () => {
@@ -1078,6 +1188,335 @@ export function useWorkspace() {
     [uid],
   );
 
+  const saveMercadoPagoConfig = useCallback(
+    async (draft: MercadoPagoConfigDraft) => {
+      if (!uid) throw new Error('Faça login para configurar o Mercado Pago.');
+      const accessToken = draft.accessToken.trim().slice(0, SCHEMA_LIMITS.MP_TOKEN_MAX);
+      if (draft.enabled && !accessToken) {
+        throw new Error('Informe o Access Token do Mercado Pago antes de ativar o PIX automático.');
+      }
+      if (accessToken && (accessToken.length < 16 || /[\s\r\n]/.test(accessToken))) {
+        throw new Error('O Access Token informado não parece válido (remova espaços).');
+      }
+      const planTitle = draft.planTitle.trim().slice(0, SCHEMA_LIMITS.MP_PLAN_TITLE_MAX);
+      if (!planTitle) {
+        throw new Error('Informe um nome para o pacote mensal padrão.');
+      }
+      const monthlyPriceCents = Math.round(draft.monthlyPriceCents);
+      if (!Number.isFinite(monthlyPriceCents) || monthlyPriceCents < 100 || monthlyPriceCents > 10000000) {
+        throw new Error('O valor mensal deve ficar entre R$ 1,00 e R$ 100.000,00.');
+      }
+      const monthlyDays = Math.trunc(draft.monthlyDays);
+      if (!Number.isFinite(monthlyDays) || monthlyDays < 1 || monthlyDays > 3650) {
+        throw new Error('A quantidade de dias do pacote deve ficar entre 1 e 3650.');
+      }
+      const payerEmail = draft.payerEmail.trim().slice(0, SCHEMA_LIMITS.MP_PAYER_EMAIL_MAX);
+      if (payerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerEmail)) {
+        throw new Error('Informe um e-mail padrão válido (ou deixe em branco).');
+      }
+
+      const path = `workspaces/${uid}/integrations/mercadopago`;
+      const ref = doc(db, 'workspaces', uid, 'integrations', 'mercadopago');
+      try {
+        const existing = await getDoc(ref);
+        const payload = {
+          enabled: Boolean(draft.enabled),
+          accessToken,
+          publicKey: draft.publicKey.trim().slice(0, SCHEMA_LIMITS.MP_PUBLIC_KEY_MAX),
+          webhookSecret: draft.webhookSecret.trim().slice(0, SCHEMA_LIMITS.MP_WEBHOOK_SECRET_MAX),
+          planTitle,
+          monthlyPriceCents,
+          monthlyDays,
+          payerEmail,
+          updatedAt: serverTimestamp(),
+        };
+        if (existing.exists()) {
+          await updateDoc(ref, payload);
+        } else {
+          await setDoc(ref, {
+            ownerId: uid,
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setMercadoPagoConfig((prev) => ({
+          ownerId: uid,
+          enabled: payload.enabled,
+          accessToken: payload.accessToken,
+          publicKey: payload.publicKey,
+          webhookSecret: payload.webhookSecret,
+          planTitle: payload.planTitle,
+          monthlyPriceCents: payload.monthlyPriceCents,
+          monthlyDays: payload.monthlyDays,
+          payerEmail: payload.payerEmail,
+          createdAt: prev?.createdAt,
+          updatedAt: prev?.updatedAt,
+        }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [uid],
+  );
+
+  const generatePixForDevice = useCallback(
+    async (draft: GeneratePixDraft): Promise<PixPaymentRecord> => {
+      if (!uid) throw new Error('Faça login para gerar uma cobrança PIX.');
+      const device = devices.find((d) => d.id === draft.deviceId);
+      if (!device) throw new Error('Selecione um dispositivo válido para renovar.');
+
+      const token = effectiveMercadoPago.accessToken.trim();
+      if (!token) {
+        throw new Error('Salve seu Access Token do Mercado Pago na aba de configurações.');
+      }
+      const planTitle = draft.planTitle.trim().slice(0, SCHEMA_LIMITS.MP_PLAN_TITLE_MAX) || 'Pacote Mensal';
+      const amountCents = Math.round(draft.amountCents);
+      if (!Number.isFinite(amountCents) || amountCents < 100 || amountCents > 10000000) {
+        throw new Error('Valor inválido (mínimo R$ 1,00).');
+      }
+      const daysToAdd = Math.trunc(draft.daysToAdd);
+      if (!Number.isFinite(daysToAdd) || daysToAdd < 1 || daysToAdd > 3650) {
+        throw new Error('Quantidade de dias inválida (entre 1 e 3650).');
+      }
+      const payerEmail =
+        draft.payerEmail.trim() ||
+        effectiveMercadoPago.payerEmail.trim() ||
+        user?.email ||
+        '';
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerEmail)) {
+        throw new Error('Informe um e-mail de pagador válido para o Mercado Pago gerar o PIX.');
+      }
+
+      const id = generateDocId('pix');
+      const mp = await createMercadoPagoPix({
+        accessToken: token,
+        amount: amountCents / 100,
+        description: `${effectiveBranding.appName} - ${planTitle} (${device.clientName})`.slice(0, 120),
+        payerEmail,
+        externalReference: `${id}:${device.id}`,
+        idempotencyKey: id,
+        expiresInMinutes: 30,
+      });
+
+      const mpPaymentId = mp.mpPaymentId.replace(/[^0-9]/g, '').slice(0, 32);
+      if (!mpPaymentId || mpPaymentId.length < 4) {
+        throw new Error('O Mercado Pago não retornou um ID de pagamento válido.');
+      }
+
+      const safeTicketUrl = isValidOptionalHttpsUrl(mp.ticketUrl, SCHEMA_LIMITS.PIX_TICKET_URL_MAX)
+        ? mp.ticketUrl.trim()
+        : '';
+      const qrCode = mp.qrCode.slice(0, SCHEMA_LIMITS.PIX_QR_CODE_MAX);
+      const qrCodeBase64 = mp.qrCodeBase64.length <= SCHEMA_LIMITS.PIX_QR_BASE64_MAX
+        ? mp.qrCodeBase64
+        : '';
+      const initialStatus = mapMpStatusToLocal(mp.status);
+      const approvedAtIso = mp.dateApproved ? mp.dateApproved.slice(0, 40) : '';
+      const expiresAtIso = mp.expiresAt ? mp.expiresAt.slice(0, 40) : '';
+
+      const path = `workspaces/${uid}/pixPayments/${id}`;
+      const recordData = {
+        ownerId: uid,
+        deviceId: device.id,
+        clientName: device.clientName.slice(0, SCHEMA_LIMITS.CLIENT_NAME_MAX),
+        macAddress: device.macAddress,
+        mpPaymentId,
+        planTitle,
+        amountCents,
+        daysToAdd,
+        payerEmail: payerEmail.slice(0, SCHEMA_LIMITS.MP_PAYER_EMAIL_MAX),
+        qrCode,
+        qrCodeBase64,
+        ticketUrl: safeTicketUrl,
+        status: initialStatus,
+        renewedApplied: false,
+        previousExpiresAt: device.expiresAt,
+        newExpiresAt: '',
+        expiresAtIso,
+        approvedAtIso,
+      };
+      try {
+        await setDoc(doc(db, 'workspaces', uid, 'pixPayments', id), {
+          ...recordData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+
+      return { id, ...recordData };
+    },
+    [uid, devices, effectiveMercadoPago, effectiveBranding.appName, user?.email],
+  );
+
+  const syncPixPaymentStatus = useCallback(
+    async (
+      payment: PixPaymentRecord,
+    ): Promise<{ status: PixPaymentStatus; renewed: boolean; newExpiresAt: string }> => {
+      if (!uid) throw new Error('Sessão encerrada.');
+      if (payment.renewedApplied && payment.status === 'approved') {
+        return {
+          status: 'approved',
+          renewed: true,
+          newExpiresAt: payment.newExpiresAt,
+        };
+      }
+      if (checkingPixRef.current.has(payment.id)) {
+        return {
+          status: payment.status,
+          renewed: payment.renewedApplied,
+          newExpiresAt: payment.newExpiresAt,
+        };
+      }
+
+      const token = effectiveMercadoPago.accessToken.trim();
+      if (!token) {
+        throw new Error('Configure o Access Token do Mercado Pago para verificar o pagamento.');
+      }
+
+      checkingPixRef.current.add(payment.id);
+      try {
+        const remote = await fetchMercadoPagoPaymentStatus(token, payment.mpPaymentId);
+        const nextStatus = mapMpStatusToLocal(remote.status);
+        const approvedAtIso = (remote.dateApproved || payment.approvedAtIso || '').slice(0, 40);
+
+        if (nextStatus === 'approved' && !payment.renewedApplied) {
+          const targetDevice = devices.find((d) => d.id === payment.deviceId);
+          const today = getTodayIso();
+          const currentExpiry = targetDevice?.expiresAt ?? payment.previousExpiresAt;
+          const baseDate = currentExpiry && currentExpiry > today ? currentExpiry : today;
+          const nextExpiry = addDaysToIso(baseDate, payment.daysToAdd);
+
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'workspaces', uid, 'pixPayments', payment.id), {
+            status: 'approved',
+            renewedApplied: true,
+            previousExpiresAt: currentExpiry || '',
+            newExpiresAt: nextExpiry,
+            approvedAtIso: approvedAtIso || new Date().toISOString().slice(0, 40),
+            updatedAt: serverTimestamp(),
+          });
+
+          if (targetDevice) {
+            batch.update(doc(db, 'workspaces', uid, 'devices', targetDevice.id), {
+              expiresAt: nextExpiry,
+              status: 'active',
+              updatedAt: serverTimestamp(),
+            });
+            const hash = await computeDeviceLookupHash(
+              targetDevice.macAddress,
+              targetDevice.deviceKey,
+            );
+            batch.set(
+              doc(db, 'deviceConfigs', hash),
+              buildDeviceConfigPayload(
+                uid,
+                effectiveBranding,
+                targetDevice.serverDnsSnapshot,
+                targetDevice.playlistUrl,
+                'active',
+                nextExpiry,
+              ),
+            );
+          }
+
+          await batch.commit();
+          return {
+            status: 'approved',
+            renewed: true,
+            newExpiresAt: nextExpiry,
+          };
+        }
+
+        if (nextStatus !== payment.status) {
+          await updateDoc(doc(db, 'workspaces', uid, 'pixPayments', payment.id), {
+            status: nextStatus,
+            approvedAtIso,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        return {
+          status: nextStatus,
+          renewed: payment.renewedApplied,
+          newExpiresAt: payment.newExpiresAt,
+        };
+      } finally {
+        checkingPixRef.current.delete(payment.id);
+      }
+    },
+    [uid, devices, effectiveMercadoPago.accessToken, effectiveBranding],
+  );
+
+  const cancelPixPayment = useCallback(
+    async (payment: PixPaymentRecord) => {
+      if (!uid) throw new Error('Faça login para cancelar cobranças.');
+      if (payment.renewedApplied) {
+        throw new Error('Este pagamento já foi confirmado e renovado.');
+      }
+      const token = effectiveMercadoPago.accessToken.trim();
+      if (token && payment.status === 'pending') {
+        try {
+          await cancelMercadoPagoPayment(token, payment.mpPaymentId);
+        } catch {
+          // If Mercado Pago already expired/cancelled it, still reflect cancelled locally
+        }
+      }
+      const path = `workspaces/${uid}/pixPayments/${payment.id}`;
+      try {
+        await updateDoc(doc(db, 'workspaces', uid, 'pixPayments', payment.id), {
+          status: 'cancelled',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, effectiveMercadoPago.accessToken],
+  );
+
+  const deletePixPayment = useCallback(
+    async (paymentId: string) => {
+      if (!uid) throw new Error('Faça login para remover cobranças.');
+      const path = `workspaces/${uid}/pixPayments/${paymentId}`;
+      try {
+        await deleteDoc(doc(db, 'workspaces', uid, 'pixPayments', paymentId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid],
+  );
+
+  // Automatic polling for pending PIX payments every 12 seconds so renewal triggers instantly on confirmation
+  useEffect(() => {
+    if (!uid || !emailVerified || !effectiveMercadoPago.accessToken.trim()) return;
+    const pending = pixPayments.filter((p) => p.status === 'pending' && !p.renewedApplied);
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      for (const payment of pending.slice(0, 6)) {
+        if (cancelled) break;
+        try {
+          await syncPixPaymentStatus(payment);
+        } catch {
+          // Ignore transient polling failures so the loop keeps running cleanly
+        }
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 12000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [uid, emailVerified, effectiveMercadoPago.accessToken, pixPayments, syncPixPaymentStatus]);
+
   return {
     authReady,
     user,
@@ -1087,12 +1526,19 @@ export function useWorkspace() {
     servers,
     devices,
     playlists,
+    mercadoPagoConfig: effectiveMercadoPago,
+    pixPayments,
     presenceMap,
     loadingPresence,
     refreshPresence,
     saveBranding,
     saveGlobalPlaylist,
     saveAppUpdate,
+    saveMercadoPagoConfig,
+    generatePixForDevice,
+    syncPixPaymentStatus,
+    cancelPixPayment,
+    deletePixPayment,
     createServer,
     updateServer,
     deleteServer,
