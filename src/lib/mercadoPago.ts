@@ -115,6 +115,92 @@ export async function cancelMercadoPagoPayment(
   });
 }
 
+export async function syncMercadoPagoVaultToken(
+  accessToken: string,
+  enabled: boolean,
+): Promise<void> {
+  try {
+    await postJson<{ ok: boolean; active: boolean }>('/api/mercadopago/sync-vault', {
+      accessToken,
+      enabled,
+    });
+  } catch {
+    // Non-fatal on static admin APK builds without backend URL
+  }
+}
+
+export interface ClientSelfPixCreateResponse {
+  mpPaymentId: string;
+  planTitle: string;
+  amountCents: number;
+  daysToAdd: number;
+  qrCode: string;
+  qrCodeBase64: string;
+  ticketUrl: string;
+  expiresAtIso: string;
+  status: string;
+}
+
+export interface ClientSelfPixStatusResponse {
+  mpPaymentId: string;
+  status: string;
+  dateApproved: string;
+  daysToAdd: number;
+  newExpiresAt: string;
+  receiptSig: string;
+}
+
+function resolveClientApiUrl(configuredBase: string, path: string): string {
+  const cleanBase = (configuredBase || API_BASE || '').trim().replace(/\/+$/, '');
+  return cleanBase ? `${cleanBase}${path}` : path;
+}
+
+async function postClientJson<T>(
+  configuredBase: string,
+  path: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const response = await fetch(resolveClientApiUrl(configuredBase, path), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify(payload),
+  });
+  const raw = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      throw new Error(
+        'Não foi possível conectar ao servidor de pagamentos PIX. Peça ao administrador para verificar a configuração.',
+      );
+    }
+  }
+  if (!response.ok) {
+    const msg =
+      typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error.trim()
+        : `Falha ao comunicar com o servidor PIX (HTTP ${response.status}).`;
+    throw new Error(msg);
+  }
+  return parsed as T;
+}
+
+export async function createClientSelfServicePix(
+  apiBaseUrl: string,
+  params: { macAddress: string; deviceKey: string; months: number; payerEmail?: string },
+): Promise<ClientSelfPixCreateResponse> {
+  return postClientJson<ClientSelfPixCreateResponse>(apiBaseUrl, '/api/client/pix/create', params);
+}
+
+export async function fetchClientSelfServicePixStatus(
+  apiBaseUrl: string,
+  params: { macAddress: string; deviceKey: string; mpPaymentId: string },
+): Promise<ClientSelfPixStatusResponse> {
+  return postClientJson<ClientSelfPixStatusResponse>(apiBaseUrl, '/api/client/pix/status', params);
+}
+
 export function formatCurrencyBrl(cents: number): string {
   const value = (Number.isFinite(cents) ? cents : 0) / 100;
   return new Intl.NumberFormat('pt-BR', {

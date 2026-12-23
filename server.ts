@@ -14,17 +14,200 @@ const MP_API_BASE = 'https://api.mercadopago.com';
 const FIREBASE_JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 
-function loadFirebaseProjectId(): string {
+interface FirebaseAppletConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+}
+
+function loadFirebaseConfig(): FirebaseAppletConfig {
   try {
     const raw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { projectId?: unknown };
-    return typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
+    const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
+    return {
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '',
+      firestoreDatabaseId:
+        typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
+          ? parsed.firestoreDatabaseId.trim()
+          : '(default)',
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
+    };
   } catch {
-    return '';
+    return { projectId: '', firestoreDatabaseId: '(default)', apiKey: '' };
   }
 }
 
-const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+const FIREBASE_CONFIG = loadFirebaseConfig();
+const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
+const RECEIPT_SIGNING_SECRET =
+  (process.env.PIX_RECEIPT_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+// In-memory server vault mapping admin UID -> Mercado Pago Access Token (never persisted to disk or sent to clients)
+const ownerTokenVault = new Map<string, { accessToken: string; updatedAtMs: number }>();
+const clientPixRateLimit = new Map<string, number[]>();
+const ALLOWED_CLIENT_MONTHS = new Set([1, 2, 3, 6, 12]);
+
+function setVaultToken(ownerId: string, token: string, enabled: boolean): void {
+  if (!ownerId) return;
+  if (!enabled || !token) {
+    ownerTokenVault.delete(ownerId);
+    return;
+  }
+  if (ownerTokenVault.size >= 500 && !ownerTokenVault.has(ownerId)) {
+    const oldest = ownerTokenVault.keys().next().value;
+    if (oldest) ownerTokenVault.delete(oldest);
+  }
+  ownerTokenVault.set(ownerId, { accessToken: token, updatedAtMs: Date.now() });
+}
+
+function resolveServerTokenForOwner(ownerId: string): string {
+  const cached = ownerTokenVault.get(ownerId)?.accessToken;
+  if (cached) return cached;
+  return sanitizeAccessToken('');
+}
+
+function checkClientPixRateLimit(lookupHash: string): boolean {
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const recent = (clientPixRateLimit.get(lookupHash) ?? []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 5) {
+    clientPixRateLimit.set(lookupHash, recent);
+    return false;
+  }
+  recent.push(now);
+  if (clientPixRateLimit.size >= 1000 && !clientPixRateLimit.has(lookupHash)) {
+    const oldest = clientPixRateLimit.keys().next().value;
+    if (oldest) clientPixRateLimit.delete(oldest);
+  }
+  clientPixRateLimit.set(lookupHash, recent);
+  return true;
+}
+
+function computeLookupHashServer(macAddress: string, deviceKey: string): string {
+  const mac = macAddress.trim().toUpperCase().replace(/[^0-9A-F]/g, '');
+  const key = deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  return crypto.createHash('sha256').update(`${mac}:${key}`, 'utf8').digest('hex');
+}
+
+function addDaysToIsoUtc(baseIso: string, days: number): string {
+  const today = new Date().toISOString().slice(0, 10);
+  const safeBase = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(baseIso) && baseIso > today ? baseIso : today;
+  const [y, m, d] = safeBase.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+interface FirestoreDeviceConfigView {
+  ownerId: string;
+  appName: string;
+  status: string;
+  expiresAt: string;
+  pixEnabled: boolean;
+  pixPlanTitle: string;
+  pixMonthlyPriceCents: number;
+  pixMonthlyDays: number;
+}
+
+async function fetchPublicDeviceConfig(lookupHash: string): Promise<FirestoreDeviceConfigView | null> {
+  if (!FIREBASE_CONFIG.projectId || !FIREBASE_CONFIG.apiKey) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_CONFIG.projectId,
+  )}/databases/${encodeURIComponent(
+    FIREBASE_CONFIG.firestoreDatabaseId,
+  )}/documents/deviceConfigs/${encodeURIComponent(lookupHash)}?key=${encodeURIComponent(
+    FIREBASE_CONFIG.apiKey,
+  )}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!resp.ok) return null;
+  const json = (await resp.json().catch(() => null)) as {
+    fields?: Record<string, { stringValue?: string; booleanValue?: boolean; integerValue?: string | number }>;
+  } | null;
+  const f = json?.fields;
+  if (!f) return null;
+  const str = (k: string, fb = '') => (typeof f[k]?.stringValue === 'string' ? f[k].stringValue! : fb);
+  const bool = (k: string) => f[k]?.booleanValue === true;
+  const num = (k: string, fb: number) => {
+    const raw = f[k]?.integerValue;
+    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.trunc(raw);
+    if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return parseInt(raw.trim(), 10);
+    return fb;
+  };
+  return {
+    ownerId: str('ownerId'),
+    appName: str('appName', 'VeloPlayer'),
+    status: str('status', 'active'),
+    expiresAt: str('expiresAt'),
+    pixEnabled: bool('pixEnabled'),
+    pixPlanTitle: str('pixPlanTitle', 'Pacote Mensal'),
+    pixMonthlyPriceCents: num('pixMonthlyPriceCents', 3000),
+    pixMonthlyDays: num('pixMonthlyDays', 30),
+  };
+}
+
+async function writePendingClientPixRequestToFirestore(
+  lookupHash: string,
+  record: {
+    ownerId: string;
+    macAddress: string;
+    mpPaymentId: string;
+    planTitle: string;
+    amountCents: number;
+    daysToAdd: number;
+    payerEmail: string;
+    qrCode: string;
+    qrCodeBase64: string;
+    ticketUrl: string;
+    expiresAtIso: string;
+  },
+): Promise<void> {
+  if (!FIREBASE_CONFIG.projectId || !FIREBASE_CONFIG.apiKey) return;
+  const dbPath = `projects/${FIREBASE_CONFIG.projectId}/databases/${FIREBASE_CONFIG.firestoreDatabaseId}`;
+  const docName = `${dbPath}/documents/clientPixRequests/${lookupHash}`;
+  const endpoint = `https://firestore.googleapis.com/v1/${dbPath}/documents:commit?key=${encodeURIComponent(
+    FIREBASE_CONFIG.apiKey,
+  )}`;
+  await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields: {
+              ownerId: { stringValue: record.ownerId },
+              macAddress: { stringValue: record.macAddress },
+              mpPaymentId: { stringValue: record.mpPaymentId },
+              planTitle: { stringValue: record.planTitle.slice(0, 80) },
+              amountCents: { integerValue: String(record.amountCents) },
+              daysToAdd: { integerValue: String(record.daysToAdd) },
+              payerEmail: { stringValue: record.payerEmail.slice(0, 160) },
+              qrCode: { stringValue: record.qrCode.slice(0, 2000) },
+              qrCodeBase64: { stringValue: record.qrCodeBase64.slice(0, 30000) },
+              ticketUrl: { stringValue: record.ticketUrl.slice(0, 500) },
+              status: { stringValue: 'pending' },
+              expiresAtIso: { stringValue: record.expiresAtIso.slice(0, 40) },
+              approvedAtIso: { stringValue: '' },
+              processedByAdmin: { booleanValue: false },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => {
+    // Non-fatal: client still receives QR code and polls /api/client/pix/status
+  });
+}
+
+function signClientReceipt(lookupHash: string, mpPaymentId: string, newExpiresAt: string): string {
+  const payload = `${lookupHash}|${mpPaymentId}|${newExpiresAt}`;
+  return crypto.createHmac('sha256', RECEIPT_SIGNING_SECRET).update(payload).digest('hex');
+}
 
 interface JwkKey {
   kid?: string;
@@ -251,16 +434,292 @@ function makeOriginCorsHeaders(req: Request, res: Response): void {
   }
 }
 
+function applyClientPixCors(req: Request, res: Response): void {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (!origin) return;
+  try {
+    const parsed = new URL(origin);
+    const isNativeAppOrigin =
+      origin === 'capacitor://localhost' ||
+      origin === 'https://localhost' ||
+      origin === 'http://localhost';
+    const isSameHost = typeof host === 'string' && parsed.host === host;
+    if (isNativeAppOrigin || isSameHost) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Vary', 'Origin');
+    }
+  } catch {
+    // ignore invalid origin
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
+  app.use('/api/client/pix', (req, res, next) => {
+    applyClientPixCors(req, res);
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use('/api', (req, res, next) => {
-    makeOriginCorsHeaders(req, res);
+    if (!req.path.startsWith('/client/pix')) {
+      makeOriginCorsHeaders(req, res);
+    }
     res.setHeader('Cache-Control', 'no-store');
     next();
+  });
+
+  // Register authenticated admin's Mercado Pago token in server RAM vault so client APKs can self-renew securely
+  app.post('/api/mercadopago/sync-vault', requireVerifiedAdmin, (req: AuthedRequest, res) => {
+    const ownerId = req.firebaseUser?.uid || '';
+    const enabled = req.body?.enabled !== false;
+    const accessToken = typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim() : '';
+    if (enabled && accessToken) {
+      if (accessToken.length < 16 || accessToken.length > 300 || /[\s\r\n]/.test(accessToken)) {
+        res.status(400).json({ error: 'Token inválido.' });
+        return;
+      }
+      setVaultToken(ownerId, accessToken, true);
+    } else {
+      setVaultToken(ownerId, '', false);
+    }
+    res.json({ ok: true, active: ownerTokenVault.has(ownerId) });
+  });
+
+  // Self-service PIX creation initiated by customer device (proof = MAC + Device Key matching Firestore deviceConfigs)
+  app.post('/api/client/pix/create', async (req, res) => {
+    const rawMac = typeof req.body?.macAddress === 'string' ? req.body.macAddress.trim().toUpperCase() : '';
+    const rawKey = typeof req.body?.deviceKey === 'string' ? req.body.deviceKey.trim().toUpperCase() : '';
+    const months = Number(req.body?.months ?? 1);
+    const rawEmail = typeof req.body?.payerEmail === 'string' ? req.body.payerEmail.trim() : '';
+
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(rawMac) || rawKey.length < 4 || rawKey.length > 20) {
+      res.status(400).json({ error: 'Identificação do dispositivo inválida.' });
+      return;
+    }
+    if (!ALLOWED_CLIENT_MONTHS.has(months)) {
+      res.status(400).json({ error: 'Selecione um período válido (1, 2, 3, 6 ou 12 meses).' });
+      return;
+    }
+
+    const lookupHash = computeLookupHashServer(rawMac, rawKey);
+    if (!checkClientPixRateLimit(lookupHash)) {
+      res.status(429).json({ error: 'Muitas tentativas seguidas. Aguarde alguns minutos.' });
+      return;
+    }
+
+    const deviceConfig = await fetchPublicDeviceConfig(lookupHash);
+    if (!deviceConfig || !deviceConfig.ownerId) {
+      res.status(404).json({ error: 'Dispositivo não cadastrado no painel do administrador.' });
+      return;
+    }
+    if (deviceConfig.status === 'suspended') {
+      res.status(403).json({ error: 'Dispositivo suspenso. Fale com o suporte para desbloqueio.' });
+      return;
+    }
+    if (!deviceConfig.pixEnabled) {
+      res.status(403).json({ error: 'Renovação automática por PIX não está habilitada para este app.' });
+      return;
+    }
+
+    const accessToken = resolveServerTokenForOwner(deviceConfig.ownerId);
+    if (!accessToken) {
+      res.status(503).json({
+        error: 'Pagamento PIX temporariamente indisponível. Peça ao administrador para abrir o painel web ou ativar o token no servidor.',
+      });
+      return;
+    }
+
+    const amountCents = Math.max(100, Math.min(10000000, deviceConfig.pixMonthlyPriceCents * months));
+    const daysToAdd = Math.max(1, Math.min(3650, deviceConfig.pixMonthlyDays * months));
+    const planTitle =
+      months === 1 ? deviceConfig.pixPlanTitle || 'Pacote Mensal' : `Pacote ${months} meses`;
+    const payerEmail = isValidEmail(rawEmail)
+      ? rawEmail
+      : `cliente.${lookupHash.slice(0, 10)}@veloplayer.app`;
+
+    const idempotencyKey = `self_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+    const dateOfExpiration = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const appBaseUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const defaultWebhook = appBaseUrl ? `${appBaseUrl}/api/mercadopago/webhook` : '';
+
+    const payload: Record<string, unknown> = {
+      transaction_amount: Math.round(amountCents) / 100,
+      description: `${deviceConfig.appName} - ${planTitle} (${rawMac})`.slice(0, 120),
+      payment_method_id: 'pix',
+      payer: { email: payerEmail },
+      external_reference: `self:${lookupHash}:${idempotencyKey}`,
+      date_of_expiration: dateOfExpiration,
+    };
+    if (isValidWebhookNotificationUrl(defaultWebhook)) {
+      payload.notification_url = defaultWebhook;
+    }
+
+    try {
+      const mpResp = await fetch(`${MP_API_BASE}/v1/payments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = (await mpResp.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!mpResp.ok || !data) {
+        res.status(mpResp.status >= 400 && mpResp.status < 600 ? mpResp.status : 502).json({
+          error: mapMpErrorMessage(mpResp.status, data),
+        });
+        return;
+      }
+
+      const poi = (data.point_of_interaction as Record<string, unknown> | undefined) ?? {};
+      const txData = (poi.transaction_data as Record<string, unknown> | undefined) ?? {};
+      const mpPaymentId = String(data.id ?? '').replace(/[^0-9]/g, '').slice(0, 32);
+      const qrCode = typeof txData.qr_code === 'string' ? txData.qr_code : '';
+      const qrCodeBase64 =
+        typeof txData.qr_code_base64 === 'string'
+          ? txData.qr_code_base64.replace(/\s+/g, '')
+          : '';
+      const rawTicketUrl = typeof txData.ticket_url === 'string' ? txData.ticket_url.trim() : '';
+      const ticketUrl = rawTicketUrl.startsWith('https://') ? rawTicketUrl.slice(0, 500) : '';
+      const expiresAtIso =
+        typeof data.date_of_expiration === 'string' ? data.date_of_expiration : dateOfExpiration;
+
+      await writePendingClientPixRequestToFirestore(lookupHash, {
+        ownerId: deviceConfig.ownerId,
+        macAddress: rawMac,
+        mpPaymentId,
+        planTitle,
+        amountCents,
+        daysToAdd,
+        payerEmail,
+        qrCode,
+        qrCodeBase64,
+        ticketUrl,
+        expiresAtIso,
+      });
+
+      res.status(201).json({
+        mpPaymentId,
+        planTitle,
+        amountCents,
+        daysToAdd,
+        qrCode,
+        qrCodeBase64,
+        ticketUrl,
+        expiresAtIso,
+        status: typeof data.status === 'string' ? data.status : 'pending',
+      });
+    } catch {
+      res.status(502).json({ error: 'Falha ao gerar o QR Code no Mercado Pago. Tente novamente.' });
+    }
+  });
+
+  // Self-service PIX status check verified directly against Mercado Pago API
+  app.post('/api/client/pix/status', async (req, res) => {
+    const rawMac = typeof req.body?.macAddress === 'string' ? req.body.macAddress.trim().toUpperCase() : '';
+    const rawKey = typeof req.body?.deviceKey === 'string' ? req.body.deviceKey.trim().toUpperCase() : '';
+    const mpPaymentId = String(req.body?.mpPaymentId ?? '').trim();
+
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(rawMac) || rawKey.length < 4 || rawKey.length > 20) {
+      res.status(400).json({ error: 'Identificação do dispositivo inválida.' });
+      return;
+    }
+    if (!/^\d{4,24}$/.test(mpPaymentId)) {
+      res.status(400).json({ error: 'ID de pagamento inválido.' });
+      return;
+    }
+
+    const lookupHash = computeLookupHashServer(rawMac, rawKey);
+    const deviceConfig = await fetchPublicDeviceConfig(lookupHash);
+    if (!deviceConfig || !deviceConfig.ownerId) {
+      res.status(404).json({ error: 'Dispositivo não encontrado.' });
+      return;
+    }
+    if (deviceConfig.status === 'suspended') {
+      res.status(403).json({ error: 'Dispositivo suspenso.' });
+      return;
+    }
+
+    const accessToken = resolveServerTokenForOwner(deviceConfig.ownerId);
+    if (!accessToken) {
+      res.status(503).json({ error: 'Servidor aguardando conexão do painel para confirmar o PIX.' });
+      return;
+    }
+
+    try {
+      const mpResp = await fetch(`${MP_API_BASE}/v1/payments/${encodeURIComponent(mpPaymentId)}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = (await mpResp.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!mpResp.ok || !data) {
+        res.status(mpResp.status >= 400 && mpResp.status < 600 ? mpResp.status : 502).json({
+          error: mapMpErrorMessage(mpResp.status, data),
+        });
+        return;
+      }
+
+      const extRef = typeof data.external_reference === 'string' ? data.external_reference : '';
+      if (!extRef.startsWith(`self:${lookupHash}:`)) {
+        res.status(403).json({ error: 'Este pagamento não pertence a este dispositivo.' });
+        return;
+      }
+
+      const status = typeof data.status === 'string' ? data.status : 'pending';
+      const dateApproved = typeof data.date_approved === 'string' ? data.date_approved : '';
+      const paidAmountCents =
+        typeof data.transaction_amount === 'number'
+          ? Math.round(data.transaction_amount * 100)
+          : 0;
+      const inferredMonths = Math.max(
+        1,
+        Math.round(paidAmountCents / Math.max(100, deviceConfig.pixMonthlyPriceCents)),
+      );
+      const daysToAdd = Math.max(1, Math.min(3650, deviceConfig.pixMonthlyDays * inferredMonths));
+
+      if (status === 'approved') {
+        const newExpiresAt = addDaysToIsoUtc(deviceConfig.expiresAt, daysToAdd);
+        res.json({
+          mpPaymentId,
+          status: 'approved',
+          dateApproved,
+          daysToAdd,
+          newExpiresAt,
+          receiptSig: signClientReceipt(lookupHash, mpPaymentId, newExpiresAt),
+        });
+        return;
+      }
+
+      res.json({
+        mpPaymentId,
+        status,
+        dateApproved: '',
+        daysToAdd: 0,
+        newExpiresAt: '',
+        receiptSig: '',
+      });
+    } catch {
+      res.status(502).json({ error: 'Falha ao consultar o Mercado Pago.' });
+    }
   });
 
   // Validate Mercado Pago Access Token using real /users/me endpoint
@@ -269,6 +728,9 @@ async function startServer(): Promise<void> {
     if (!accessToken) {
       res.status(400).json({ error: 'Informe um Access Token válido do Mercado Pago.' });
       return;
+    }
+    if (req.firebaseUser?.uid) {
+      setVaultToken(req.firebaseUser.uid, accessToken, true);
     }
 
     try {

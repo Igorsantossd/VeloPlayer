@@ -21,6 +21,7 @@ import {
   cancelMercadoPagoPayment,
   createMercadoPagoPix,
   fetchMercadoPagoPaymentStatus,
+  syncMercadoPagoVaultToken,
 } from '../lib/mercadoPago';
 import {
   DEFAULT_BRANDING,
@@ -28,6 +29,7 @@ import {
   SCHEMA_PATTERNS,
   type AccentKey,
   type ClientDevice,
+  type ClientPixRequestRecord,
   type DevicePresenceRecord,
   type DeviceStatus,
   type LayoutTheme,
@@ -216,6 +218,11 @@ function buildDeviceConfigPayload(
     | 'updateNotes'
     | 'updateMandatory'
     | 'updateActive'
+    | 'pixEnabled'
+    | 'pixPlanTitle'
+    | 'pixMonthlyPriceCents'
+    | 'pixMonthlyDays'
+    | 'pixApiBaseUrl'
   >,
   serverDns: string,
   playlistUrl: string,
@@ -223,6 +230,10 @@ function buildDeviceConfigPayload(
   expiresAt: string,
 ) {
   const resolved = resolveDeviceSyncUrls(branding, serverDns, playlistUrl, status, expiresAt);
+  const rawPixApiBase = (branding.pixApiBaseUrl ?? '').trim();
+  const safePixApiBase = isValidOptionalHttpsUrl(rawPixApiBase, SCHEMA_LIMITS.PIX_API_URL_MAX)
+    ? rawPixApiBase
+    : '';
   return {
     ownerId,
     appName: branding.appName,
@@ -247,6 +258,14 @@ function buildDeviceConfigPayload(
     updateNotes: (branding.updateNotes ?? '').slice(0, SCHEMA_LIMITS.UPDATE_NOTES_MAX),
     updateMandatory: Boolean(branding.updateMandatory),
     updateActive: Boolean(branding.updateActive),
+    pixEnabled: Boolean(branding.pixEnabled),
+    pixPlanTitle: (branding.pixPlanTitle ?? 'Pacote Mensal').slice(0, SCHEMA_LIMITS.MP_PLAN_TITLE_MAX),
+    pixMonthlyPriceCents: Math.max(
+      100,
+      Math.min(10000000, Math.trunc(branding.pixMonthlyPriceCents ?? 3000)),
+    ),
+    pixMonthlyDays: Math.max(1, Math.min(3650, Math.trunc(branding.pixMonthlyDays ?? 30))),
+    pixApiBaseUrl: safePixApiBase,
     updatedAt: serverTimestamp(),
   };
 }
@@ -261,9 +280,11 @@ export function useWorkspace() {
   const [playlists, setPlaylists] = useState<SavedPlaylist[]>([]);
   const [mercadoPagoConfig, setMercadoPagoConfig] = useState<MercadoPagoConfig | null>(null);
   const [pixPayments, setPixPayments] = useState<PixPaymentRecord[]>([]);
+  const [clientPixRequests, setClientPixRequests] = useState<ClientPixRequestRecord[]>([]);
   const [presenceMap, setPresenceMap] = useState<Map<string, DevicePresenceRecord>>(() => new Map());
   const [loadingPresence, setLoadingPresence] = useState(false);
   const checkingPixRef = useRef<Set<string>>(new Set());
+  const checkingClientReqRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
@@ -276,6 +297,7 @@ export function useWorkspace() {
         setPlaylists([]);
         setMercadoPagoConfig(null);
         setPixPayments([]);
+        setClientPixRequests([]);
         setPresenceMap(new Map());
         setLoadingData(false);
       }
@@ -381,7 +403,11 @@ export function useWorkspace() {
         const snap = await getDoc(doc(db, 'workspaces', uid, 'integrations', 'mercadopago'));
         if (cancelled) return;
         if (snap.exists()) {
-          setMercadoPagoConfig(snap.data() as MercadoPagoConfig);
+          const loaded = snap.data() as MercadoPagoConfig;
+          setMercadoPagoConfig(loaded);
+          if (loaded.enabled && loaded.accessToken) {
+            void syncMercadoPagoVaultToken(loaded.accessToken, true);
+          }
         } else {
           setMercadoPagoConfig({
             ownerId: uid,
@@ -394,6 +420,24 @@ export function useWorkspace() {
         }
       }
     })();
+
+    const clientReqPath = 'clientPixRequests';
+    const clientReqQuery = query(
+      collection(db, clientReqPath),
+      where('ownerId', '==', uid),
+      limit(50),
+    );
+    const unsubClientReq = onSnapshot(
+      clientReqQuery,
+      (snapshot) => {
+        const list: ClientPixRequestRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as Omit<ClientPixRequestRecord, 'id'>),
+          id: d.id,
+        }));
+        setClientPixRequests(list);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, clientReqPath),
+    );
 
     const pixPath = `workspaces/${uid}/pixPayments`;
     const pixQuery = query(
@@ -425,17 +469,33 @@ export function useWorkspace() {
       unsubDevices();
       unsubPlaylists();
       unsubPix();
+      unsubClientReq();
     };
   }, [authReady, uid, emailVerified]);
-
-  const effectiveBranding: WorkspaceBranding = branding ?? {
-    ownerId: uid ?? 'local',
-    ...DEFAULT_BRANDING,
-  };
 
   const effectiveMercadoPago: MercadoPagoConfig = mercadoPagoConfig ?? {
     ownerId: uid ?? 'local',
     ...DEFAULT_MERCADOPAGO_CONFIG,
+  };
+
+  const defaultPixApiBase =
+    typeof window !== 'undefined' && window.location.origin.startsWith('https://')
+      ? window.location.origin
+      : '';
+
+  const effectiveBranding: WorkspaceBranding = {
+    ...(branding ?? {
+      ownerId: uid ?? 'local',
+      ...DEFAULT_BRANDING,
+    }),
+    pixEnabled: Boolean(effectiveMercadoPago.enabled && effectiveMercadoPago.accessToken.trim()),
+    pixPlanTitle: effectiveMercadoPago.planTitle || 'Pacote Mensal',
+    pixMonthlyPriceCents: effectiveMercadoPago.monthlyPriceCents || 3000,
+    pixMonthlyDays: effectiveMercadoPago.monthlyDays || 30,
+    pixApiBaseUrl: (branding?.pixApiBaseUrl || defaultPixApiBase || '').slice(
+      0,
+      SCHEMA_LIMITS.PIX_API_URL_MAX,
+    ),
   };
 
   const refreshPresence = useCallback(async () => {
@@ -1230,15 +1290,47 @@ export function useWorkspace() {
           payerEmail,
           updatedAt: serverTimestamp(),
         };
+        const batch = writeBatch(db);
         if (existing.exists()) {
-          await updateDoc(ref, payload);
+          batch.update(ref, payload);
         } else {
-          await setDoc(ref, {
+          batch.set(ref, {
             ownerId: uid,
             ...payload,
             createdAt: serverTimestamp(),
           });
         }
+
+        const nextPixApiBase =
+          typeof window !== 'undefined' && window.location.origin.startsWith('https://')
+            ? window.location.origin.slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX)
+            : (effectiveBranding.pixApiBaseUrl ?? '');
+        const mergedBrandingWithPix: WorkspaceBranding = {
+          ...effectiveBranding,
+          pixEnabled: Boolean(payload.enabled && payload.accessToken),
+          pixPlanTitle: payload.planTitle,
+          pixMonthlyPriceCents: payload.monthlyPriceCents,
+          pixMonthlyDays: payload.monthlyDays,
+          pixApiBaseUrl: nextPixApiBase,
+        };
+        for (const device of devices.slice(0, 200)) {
+          const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+          batch.set(
+            doc(db, 'deviceConfigs', hash),
+            buildDeviceConfigPayload(
+              uid,
+              mergedBrandingWithPix,
+              device.serverDnsSnapshot,
+              device.playlistUrl,
+              device.status,
+              device.expiresAt,
+            ),
+          );
+        }
+        await batch.commit();
+
+        await syncMercadoPagoVaultToken(payload.accessToken, payload.enabled);
+
         setMercadoPagoConfig((prev) => ({
           ownerId: uid,
           enabled: payload.enabled,
@@ -1256,7 +1348,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [uid],
+    [uid, devices, effectiveBranding],
   );
 
   const generatePixForDevice = useCallback(
@@ -1516,6 +1608,128 @@ export function useWorkspace() {
       window.clearInterval(timer);
     };
   }, [uid, emailVerified, effectiveMercadoPago.accessToken, pixPayments, syncPixPaymentStatus]);
+
+  // Automatically process client self-service PIX requests (confirm on Mercado Pago + permanently renew device)
+  useEffect(() => {
+    if (!uid || !emailVerified || !effectiveMercadoPago.accessToken.trim()) return;
+    const pendingReqs = clientPixRequests.filter(
+      (r) => !r.processedByAdmin && (r.status === 'pending' || r.status === 'approved'),
+    );
+    if (pendingReqs.length === 0) return;
+
+    let cancelled = false;
+    const processRequests = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      for (const req of pendingReqs.slice(0, 6)) {
+        if (cancelled || checkingClientReqRef.current.has(req.id)) continue;
+        checkingClientReqRef.current.add(req.id);
+        try {
+          const remote = await fetchMercadoPagoPaymentStatus(
+            effectiveMercadoPago.accessToken.trim(),
+            req.mpPaymentId,
+          );
+          const nextStatus = mapMpStatusToLocal(remote.status);
+          if (nextStatus === 'approved') {
+            // Find matching device by lookupHash
+            let matchedDevice: ClientDevice | null = null;
+            for (const dev of devices) {
+              const h = await computeDeviceLookupHash(dev.macAddress, dev.deviceKey);
+              if (h === req.id) {
+                matchedDevice = dev;
+                break;
+              }
+            }
+            const today = getTodayIso();
+            const currentExpiry = matchedDevice?.expiresAt ?? today;
+            const baseDate = currentExpiry > today ? currentExpiry : today;
+            const nextExpiry = addDaysToIso(baseDate, req.daysToAdd);
+            const approvedAtIso = (remote.dateApproved || new Date().toISOString()).slice(0, 40);
+
+            const batch = writeBatch(db);
+            const historyId = `pix_self_${req.mpPaymentId}`.slice(0, 120);
+            batch.set(doc(db, 'workspaces', uid, 'pixPayments', historyId), {
+              ownerId: uid,
+              deviceId: matchedDevice?.id ?? req.id,
+              clientName: (matchedDevice?.clientName ?? req.macAddress).slice(
+                0,
+                SCHEMA_LIMITS.CLIENT_NAME_MAX,
+              ),
+              macAddress: req.macAddress,
+              mpPaymentId: req.mpPaymentId,
+              planTitle: req.planTitle,
+              amountCents: req.amountCents,
+              daysToAdd: req.daysToAdd,
+              payerEmail: req.payerEmail,
+              qrCode: req.qrCode,
+              qrCodeBase64: req.qrCodeBase64,
+              ticketUrl: req.ticketUrl,
+              status: 'approved',
+              renewedApplied: true,
+              previousExpiresAt: currentExpiry,
+              newExpiresAt: nextExpiry,
+              expiresAtIso: req.expiresAtIso,
+              approvedAtIso,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+
+            if (matchedDevice) {
+              batch.update(doc(db, 'workspaces', uid, 'devices', matchedDevice.id), {
+                expiresAt: nextExpiry,
+                status: 'active',
+                updatedAt: serverTimestamp(),
+              });
+              batch.set(
+                doc(db, 'deviceConfigs', req.id),
+                buildDeviceConfigPayload(
+                  uid,
+                  effectiveBranding,
+                  matchedDevice.serverDnsSnapshot,
+                  matchedDevice.playlistUrl,
+                  'active',
+                  nextExpiry,
+                ),
+              );
+            }
+
+            batch.update(doc(db, 'clientPixRequests', req.id), {
+              status: 'approved',
+              approvedAtIso,
+              processedByAdmin: true,
+              updatedAt: serverTimestamp(),
+            });
+
+            await batch.commit();
+          } else if (nextStatus !== req.status) {
+            await updateDoc(doc(db, 'clientPixRequests', req.id), {
+              status: nextStatus,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Ignore transient polling errors
+        } finally {
+          checkingClientReqRef.current.delete(req.id);
+        }
+      }
+    };
+
+    void processRequests();
+    const timer = window.setInterval(() => {
+      void processRequests();
+    }, 12000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    uid,
+    emailVerified,
+    clientPixRequests,
+    devices,
+    effectiveMercadoPago.accessToken,
+    effectiveBranding,
+  ]);
 
   return {
     authReady,

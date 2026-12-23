@@ -79,6 +79,11 @@ function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | 
     updateNotes: str(f, 'updateNotes'),
     updateMandatory: bool(f, 'updateMandatory', false),
     updateActive: bool(f, 'updateActive', false),
+    pixEnabled: bool(f, 'pixEnabled', false),
+    pixPlanTitle: str(f, 'pixPlanTitle', 'Pacote Mensal'),
+    pixMonthlyPriceCents: intVal(f, 'pixMonthlyPriceCents', 3000),
+    pixMonthlyDays: intVal(f, 'pixMonthlyDays', 30),
+    pixApiBaseUrl: str(f, 'pixApiBaseUrl', ''),
   };
 }
 

@@ -141,6 +141,11 @@
         "updateNotes": { "type": "string" },
         "updateMandatory": { "type": "boolean" },
         "updateActive": { "type": "boolean" },
+        "pixEnabled": { "type": "boolean" },
+        "pixPlanTitle": { "type": "string" },
+        "pixMonthlyPriceCents": { "type": "integer" },
+        "pixMonthlyDays": { "type": "integer" },
+        "pixApiBaseUrl": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -254,6 +259,48 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ClientPixRequest": {
+      "title": "ClientPixRequest",
+      "description": "Solicitação de renovação PIX iniciada pelo próprio cliente no app, indexada por SHA-256(MAC:Chave), sem credenciais.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "mpPaymentId": { "type": "string" },
+        "planTitle": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "daysToAdd": { "type": "integer" },
+        "payerEmail": { "type": "string" },
+        "qrCode": { "type": "string" },
+        "qrCodeBase64": { "type": "string" },
+        "ticketUrl": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "cancelled", "expired", "rejected"]
+        },
+        "expiresAtIso": { "type": "string" },
+        "approvedAtIso": { "type": "string" },
+        "processedByAdmin": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "macAddress",
+        "mpPaymentId",
+        "planTitle",
+        "amountCents",
+        "daysToAdd",
+        "payerEmail",
+        "qrCode",
+        "qrCodeBase64",
+        "ticketUrl",
+        "status",
+        "expiresAtIso",
+        "approvedAtIso",
+        "processedByAdmin",
+        "updatedAt"
+      ]
     }
   },
   "auth": {
@@ -291,6 +338,10 @@
     "/devicePresence/{lookupHash}": {
       "schema": { "$ref": "#/entities/DevicePresence" },
       "description": "Presença em tempo real e tempo em minutos no app, indexada por SHA-256(MAC:Chave) com listagem bloqueada."
+    },
+    "/clientPixRequests/{lookupHash}": {
+      "schema": { "$ref": "#/entities/ClientPixRequest" },
+      "description": "Solicitações de renovação PIX iniciadas pelo cliente no app, processadas automaticamente pelo painel administrador."
     }
   }
 }

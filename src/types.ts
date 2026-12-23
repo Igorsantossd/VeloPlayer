@@ -40,6 +40,11 @@ export interface WorkspaceBranding {
   updateNotes?: string;
   updateMandatory?: boolean;
   updateActive?: boolean;
+  pixEnabled?: boolean;
+  pixPlanTitle?: string;
+  pixMonthlyPriceCents?: number;
+  pixMonthlyDays?: number;
+  pixApiBaseUrl?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -105,6 +110,11 @@ export interface DeviceConfigRecord {
   updateNotes?: string;
   updateMandatory?: boolean;
   updateActive?: boolean;
+  pixEnabled?: boolean;
+  pixPlanTitle?: string;
+  pixMonthlyPriceCents?: number;
+  pixMonthlyDays?: number;
+  pixApiBaseUrl?: string;
   updatedAt?: Timestamp;
 }
 
@@ -156,6 +166,25 @@ export interface PixPaymentRecord {
   updatedAt?: Timestamp;
 }
 
+export interface ClientPixRequestRecord {
+  id: string;
+  ownerId: string;
+  macAddress: string;
+  mpPaymentId: string;
+  planTitle: string;
+  amountCents: number;
+  daysToAdd: number;
+  payerEmail: string;
+  qrCode: string;
+  qrCodeBase64: string;
+  ticketUrl: string;
+  status: PixPaymentStatus;
+  expiresAtIso: string;
+  approvedAtIso: string;
+  processedByAdmin: boolean;
+  updatedAt?: Timestamp;
+}
+
 export type MediaSection = 'live' | 'movies' | 'series';
 
 export interface PlaylistItem {
@@ -201,6 +230,7 @@ export const SCHEMA_LIMITS = {
   PIX_QR_CODE_MAX: 2000,
   PIX_QR_BASE64_MAX: 30000,
   PIX_TICKET_URL_MAX: 500,
+  PIX_API_URL_MAX: 300,
 } as const;
 
 export const SCHEMA_PATTERNS = {
