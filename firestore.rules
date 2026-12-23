@@ -42,7 +42,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput',
+          'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput', 'epgUrl',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
@@ -60,6 +60,7 @@ service cloud.firestore {
         && (!('globalListUser' in data) || (data.globalListUser is string && data.globalListUser.size() <= 120))
         && (!('globalListPass' in data) || (data.globalListPass is string && data.globalListPass.size() <= 120))
         && (!('globalOutput' in data) || data.globalOutput in ['m3u8', 'ts'])
+        && (!('epgUrl' in data) || isOptionalHttpUrl(data.epgUrl, 500))
         && (!('layoutTheme' in data) || data.layoutTheme in ['hub', 'classic', 'compact'])
         && (!('announcementTitle' in data) || (data.announcementTitle is string && data.announcementTitle.size() <= 100))
         && (!('announcementBody' in data) || (data.announcementBody is string && data.announcementBody.size() <= 600))
@@ -143,7 +144,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'serverDns', 'playlistUrl', 'status', 'expiresAt',
+          'serverDns', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
@@ -160,6 +161,7 @@ service cloud.firestore {
         && data.disclaimerText is string && data.disclaimerText.size() <= 240
         && isOptionalHttpUrl(data.serverDns, 300)
         && isOptionalHttpUrl(data.playlistUrl, 500)
+        && (!('epgUrl' in data) || isOptionalHttpUrl(data.epgUrl, 500))
         && data.status in ['active', 'suspended']
         && data.expiresAt is string && data.expiresAt.size() == 10
         && data.expiresAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
@@ -193,7 +195,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName', 'tagline', 'logoUrl', 'backdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'serverDns', 'playlistUrl', 'status', 'expiresAt',
+          'serverDns', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
@@ -202,6 +204,40 @@ service cloud.firestore {
       allow delete: if isValidHash(lookupHash)
         && isVerified()
         && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidDevicePresence(data) {
+      return data.keys().hasAll([
+          'lastSeenAt', 'sessionStartedAt', 'sessionMinutes', 'activeChannel', 'appMode'
+        ])
+        && data.keys().hasOnly([
+          'lastSeenAt', 'sessionStartedAt', 'sessionMinutes', 'activeChannel', 'appMode'
+        ])
+        && data.lastSeenAt is timestamp
+        && data.sessionStartedAt is timestamp
+        && data.sessionMinutes is int && data.sessionMinutes >= 0 && data.sessionMinutes <= 10080
+        && data.activeChannel is string && data.activeChannel.size() <= 120
+        && data.appMode in ['player', 'web'];
+    }
+
+    match /devicePresence/{lookupHash} {
+      allow get: if isValidHash(lookupHash);
+      allow list: if false;
+      allow create: if isValidHash(lookupHash)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && isValidDevicePresence(incoming())
+        && incoming().lastSeenAt == request.time;
+      allow update: if isValidHash(lookupHash)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && isValidDevicePresence(incoming())
+        && incoming().lastSeenAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'lastSeenAt', 'sessionStartedAt', 'sessionMinutes', 'activeChannel', 'appMode'
+        ]);
+      allow delete: if isValidHash(lookupHash)
+        && isVerified()
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId == request.auth.uid;
     }
 
     match /workspaces/{ownerId} {
@@ -221,7 +257,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName', 'tagline', 'logoUrl', 'backdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput',
+          'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput', 'epgUrl',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',

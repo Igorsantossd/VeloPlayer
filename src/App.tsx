@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   BellRing,
@@ -26,7 +26,7 @@ import {
 } from './types';
 import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
 import { getOrCreateDeviceIdentity, type DeviceIdentity } from './lib/deviceIdentity';
-import { fetchDeviceConfigByIdentity } from './lib/deviceSync';
+import { fetchDeviceConfigByIdentity, sendDevicePresenceHeartbeat } from './lib/deviceSync';
 import {
   downloadAndInstallNativeApk,
   getNativeAppInfo,
@@ -96,6 +96,10 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     };
   }, []);
 
+  const sessionStartedAtRef = useRef<number>(Date.now());
+  const activeChannelRef = useRef<string>('');
+  const channelDebounceRef = useRef<number | null>(null);
+
   const branding: WorkspaceBranding = syncedConfig
     ? {
         ownerId: syncedConfig.ownerId,
@@ -106,6 +110,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
         accentColor: syncedConfig.accentColor,
         supportContact: syncedConfig.supportContact,
         disclaimerText: syncedConfig.disclaimerText,
+        epgUrl: syncedConfig.epgUrl ?? '',
         layoutTheme: syncedConfig.layoutTheme ?? 'hub',
         announcementTitle: syncedConfig.announcementTitle ?? '',
         announcementBody: syncedConfig.announcementBody ?? '',
@@ -175,6 +180,55 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [isActiveAndUnlocked, syncedConfig?.playlistUrl, syncWithPanel]);
+
+  const emitPresence = useCallback(
+    (channelOverride?: string) => {
+      if (!isActiveAndUnlocked) return;
+      void sendDevicePresenceHeartbeat(deviceIdentity, {
+        sessionStartedAtMs: sessionStartedAtRef.current,
+        activeChannel: channelOverride ?? activeChannelRef.current,
+        appMode: 'player',
+      });
+    },
+    [deviceIdentity, isActiveAndUnlocked],
+  );
+
+  // Send real-time MAC presence heartbeat on unlock, visibility return, and every 2 minutes
+  useEffect(() => {
+    if (!isActiveAndUnlocked) return;
+    emitPresence();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        emitPresence();
+      }
+    }, 120000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        emitPresence();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+      if (channelDebounceRef.current !== null) {
+        window.clearTimeout(channelDebounceRef.current);
+      }
+    };
+  }, [isActiveAndUnlocked, emitPresence]);
+
+  const handleActiveChannelChange = useCallback(
+    (channelName: string) => {
+      activeChannelRef.current = channelName;
+      if (channelDebounceRef.current !== null) {
+        window.clearTimeout(channelDebounceRef.current);
+      }
+      channelDebounceRef.current = window.setTimeout(() => {
+        emitPresence(channelName);
+      }, 1500);
+    },
+    [emitPresence],
+  );
 
   const handleCopy = async (value: string, field: 'mac' | 'key' | 'both') => {
     try {
@@ -578,6 +632,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             expiresAt={syncedConfig.expiresAt}
             onRefreshPanel={() => void syncWithPanel(true)}
             announcementsOpenTrigger={announcementsTrigger}
+            onActiveChannelChange={handleActiveChannelChange}
             kioskMode
           />
         ) : (
@@ -913,6 +968,9 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               devices={workspace.devices}
               servers={workspace.servers}
               playlists={workspace.playlists}
+              presenceMap={workspace.presenceMap}
+              loadingPresence={workspace.loadingPresence}
+              onRefreshPresence={workspace.refreshPresence}
               loading={workspace.loadingData}
               onNavigate={setSection}
             />
@@ -923,6 +981,9 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               branding={workspace.branding}
               devices={workspace.devices}
               servers={workspace.servers}
+              presenceMap={workspace.presenceMap}
+              loadingPresence={workspace.loadingPresence}
+              onRefreshPresence={workspace.refreshPresence}
               onCreate={workspace.createDevice}
               onUpdate={workspace.updateDevice}
               onRenew={workspace.renewDevice}

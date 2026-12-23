@@ -14,9 +14,15 @@ import {
 import {
   ACCENT_PRESETS,
   type ClientDevice,
+  type DevicePresenceRecord,
   type ServerProfile,
   type WorkspaceBranding,
 } from '../types';
+import {
+  formatMinutesPtBr,
+  formatTimeAgoPtBr,
+  isPresenceOnline,
+} from '../lib/deviceSync';
 import {
   addDaysToIso,
   formatIsoPtBr,
@@ -34,6 +40,9 @@ interface DevicesViewProps {
   branding: WorkspaceBranding;
   devices: ClientDevice[];
   servers: ServerProfile[];
+  presenceMap: Map<string, DevicePresenceRecord>;
+  loadingPresence: boolean;
+  onRefreshPresence: () => Promise<void>;
   onCreate: (draft: DeviceDraft) => Promise<void>;
   onUpdate: (deviceId: string, draft: DeviceDraft) => Promise<void>;
   onRenew: (device: ClientDevice, days: number) => Promise<void>;
@@ -41,7 +50,7 @@ interface DevicesViewProps {
   onDelete: (deviceId: string) => Promise<void>;
 }
 
-type FilterKey = 'all' | ComputedDeviceState;
+type FilterKey = 'all' | 'online' | ComputedDeviceState;
 
 const STATE_STYLES: Record<ComputedDeviceState, { label: string; className: string }> = {
   active: { label: 'Ativo', className: 'text-emerald-400' },
@@ -67,6 +76,9 @@ export function DevicesView({
   branding,
   devices,
   servers,
+  presenceMap,
+  loadingPresence,
+  onRefreshPresence,
   onCreate,
   onUpdate,
   onRenew,
@@ -86,12 +98,20 @@ export function DevicesView({
   const [pendingDelete, setPendingDelete] = useState<ClientDevice | null>(null);
 
   const serverMap = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
+  const onlineCount = useMemo(
+    () => devices.filter((d) => isPresenceOnline(presenceMap.get(d.id))).length,
+    [devices, presenceMap],
+  );
 
   const filteredDevices = useMemo(() => {
     const q = search.trim().toLowerCase();
     return devices.filter((device) => {
-      const state = getDeviceState(device);
-      if (filter !== 'all' && state !== filter) return false;
+      if (filter === 'online') {
+        if (!isPresenceOnline(presenceMap.get(device.id))) return false;
+      } else if (filter !== 'all') {
+        const state = getDeviceState(device);
+        if (state !== filter) return false;
+      }
       if (!q) return true;
       return (
         device.clientName.toLowerCase().includes(q) ||
@@ -99,7 +119,7 @@ export function DevicesView({
         device.deviceKey.toLowerCase().includes(q)
       );
     });
-  }, [devices, search, filter]);
+  }, [devices, search, filter, presenceMap]);
 
   const openCreate = () => {
     setEditing(null);
@@ -192,15 +212,27 @@ export function DevicesView({
             Cadastre o MAC e Chave do APK para vincular marca, DNS, playlist e validade.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-          style={{ backgroundColor: accent.primary }}
-        >
-          <Plus className="w-4 h-4" />
-          Novo dispositivo
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void onRefreshPresence()}
+            disabled={loadingPresence}
+            className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-200 bg-[#121620] border border-[#232A3B] hover:border-slate-500 rounded-lg disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingPresence ? 'animate-spin' : ''}`} />
+            <span>Atualizar online</span>
+            <span className="font-mono text-emerald-400 tabular-nums">{onlineCount}</span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            style={{ backgroundColor: accent.primary }}
+          >
+            <Plus className="w-4 h-4" />
+            Novo dispositivo
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -233,6 +265,7 @@ export function DevicesView({
           {(
             [
               ['all', 'Todos'],
+              ['online', `Online (${onlineCount})`],
               ['active', 'Ativos'],
               ['expiring', 'Expirando'],
               ['expired', 'Expirados'],
@@ -280,6 +313,8 @@ export function DevicesView({
               {filteredDevices.map((device) => {
                 const state = getDeviceState(device);
                 const serverName = serverMap.get(device.serverId)?.name;
+                const presence = presenceMap.get(device.id);
+                const online = isPresenceOnline(presence);
                 return (
                   <div key={device.id} className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-3">
@@ -311,6 +346,29 @@ export function DevicesView({
                           {device.deviceKey}
                         </p>
                       </div>
+                      <div className="col-span-2 flex items-center justify-between gap-2 pt-1.5 border-t border-[#232A3B]/80">
+                        <span className="text-[11px] text-slate-500">Presença</span>
+                        <span className="text-right tabular-nums truncate">
+                          {online && presence ? (
+                            <span className="text-emerald-400 font-medium inline-flex items-center gap-1.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                              Online · {formatMinutesPtBr(presence.sessionMinutes)}
+                            </span>
+                          ) : presence ? (
+                            <span className="text-slate-400">
+                              Visto {formatTimeAgoPtBr(presence.lastSeenAtMs)} · ficou {formatMinutesPtBr(presence.sessionMinutes)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">Sem atividade ainda</span>
+                          )}
+                        </span>
+                      </div>
+                      {online && presence?.activeChannel && (
+                        <div className="col-span-2 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500">Assistindo</span>
+                          <span className="text-slate-200 truncate">{presence.activeChannel}</span>
+                        </div>
+                      )}
                       <div className="col-span-2 flex items-center justify-between gap-2 pt-1.5 border-t border-[#232A3B]/80">
                         <span className="text-[11px] text-slate-500">Validade</span>
                         <span className="font-mono text-slate-300 tabular-nums">
@@ -380,6 +438,7 @@ export function DevicesView({
                 <tr className="border-b border-[#232A3B] text-xs font-medium text-slate-400">
                   <th className="py-3 px-4">Cliente</th>
                   <th className="py-3 px-4">MAC / Chave</th>
+                  <th className="py-3 px-4">Presença / Tempo</th>
                   <th className="py-3 px-4">Servidor / DNS</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Validade</th>
@@ -390,6 +449,8 @@ export function DevicesView({
                 {filteredDevices.map((device) => {
                   const state = getDeviceState(device);
                   const serverName = serverMap.get(device.serverId)?.name;
+                  const presence = presenceMap.get(device.id);
+                  const online = isPresenceOnline(presence);
                   return (
                     <tr key={device.id} className="hover:bg-white/[0.02]">
                       <td className="py-3 px-4">
@@ -403,6 +464,30 @@ export function DevicesView({
                       <td className="py-3 px-4 font-mono text-xs tabular-nums">
                         <p className="text-slate-200">{device.macAddress}</p>
                         <p className="text-slate-500 mt-0.5">{device.deviceKey}</p>
+                      </td>
+                      <td className="py-3 px-4 text-xs max-w-[220px]">
+                        {online && presence ? (
+                          <div className="space-y-0.5">
+                            <p className="font-semibold text-emerald-400 inline-flex items-center gap-1.5 whitespace-nowrap">
+                              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                              Online · {formatMinutesPtBr(presence.sessionMinutes)}
+                            </p>
+                            {presence.activeChannel && (
+                              <p className="text-slate-400 truncate">{presence.activeChannel}</p>
+                            )}
+                          </div>
+                        ) : presence ? (
+                          <div className="space-y-0.5 text-slate-400">
+                            <p className="whitespace-nowrap">
+                              Visto {formatTimeAgoPtBr(presence.lastSeenAtMs)}
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                              ficou {formatMinutesPtBr(presence.sessionMinutes)}
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-slate-500">Sem atividade</span>
+                        )}
                       </td>
                       <td className="py-3 px-4 max-w-[220px]">
                         <p className="text-slate-200 text-xs font-medium truncate">

@@ -53,6 +53,7 @@ export function ServersView({
   const [globalListUser, setGlobalListUser] = useState(branding.globalListUser ?? '');
   const [globalListPass, setGlobalListPass] = useState(branding.globalListPass ?? '');
   const [globalOutput, setGlobalOutput] = useState<PlaylistOutput>(branding.globalOutput ?? 'm3u8');
+  const [epgUrl, setEpgUrl] = useState(branding.epgUrl ?? '');
   const [showGlobalPass, setShowGlobalPass] = useState(false);
   const [savingGlobal, setSavingGlobal] = useState(false);
   const [globalError, setGlobalError] = useState('');
@@ -62,11 +63,13 @@ export function ServersView({
     setGlobalListUser(branding.globalListUser ?? '');
     setGlobalListPass(branding.globalListPass ?? '');
     setGlobalOutput(branding.globalOutput ?? 'm3u8');
+    setEpgUrl(branding.epgUrl ?? '');
   }, [
     branding.globalDnsUrl,
     branding.globalListUser,
     branding.globalListPass,
     branding.globalOutput,
+    branding.epgUrl,
   ]);
 
   const handleSaveGlobal = async (e: React.FormEvent) => {
@@ -80,6 +83,7 @@ export function ServersView({
           globalListUser,
           globalListPass,
           globalOutput,
+          epgUrl,
         },
         true,
       );
@@ -270,6 +274,24 @@ export function ServersView({
                 {showGlobalPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+          </div>
+
+          <div className="md:col-span-2">
+            <label htmlFor="global-epg" className="block text-xs font-medium text-slate-300 mb-1">
+              URL do Guia EPG (XMLTV) — opcional
+            </label>
+            <input
+              id="global-epg"
+              type="url"
+              maxLength={500}
+              value={epgUrl}
+              onChange={(e) => setEpgUrl(e.target.value)}
+              placeholder="Automático pela lista M3U ou http://seu-servidor.exemplo:8080/xmltv.php"
+              className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Se ficar em branco, o player detecta automaticamente o cabeçalho <code className="text-slate-400">url-tvg</code> da lista M3U ou <code className="text-slate-400">xmltv.php</code> do servidor.
+            </p>
           </div>
         </div>
 

@@ -21,6 +21,7 @@ export interface WorkspaceBranding {
   globalListUser?: string;
   globalListPass?: string;
   globalOutput?: PlaylistOutput;
+  epgUrl?: string;
   layoutTheme?: LayoutTheme;
   announcementTitle?: string;
   announcementBody?: string;
@@ -83,6 +84,7 @@ export interface DeviceConfigRecord {
   disclaimerText: string;
   serverDns: string;
   playlistUrl: string;
+  epgUrl?: string;
   status: DeviceStatus;
   expiresAt: string;
   layoutTheme?: LayoutTheme;
@@ -98,6 +100,14 @@ export interface DeviceConfigRecord {
   updatedAt?: Timestamp;
 }
 
+export interface DevicePresenceRecord {
+  lastSeenAtMs: number;
+  sessionStartedAtMs: number;
+  sessionMinutes: number;
+  activeChannel: string;
+  appMode: 'player' | 'web';
+}
+
 export type MediaSection = 'live' | 'movies' | 'series';
 
 export interface PlaylistItem {
@@ -106,6 +116,8 @@ export interface PlaylistItem {
   url: string;
   group: string;
   logo?: string;
+  tvgId?: string;
+  tvgName?: string;
   section?: MediaSection;
 }
 
@@ -122,6 +134,8 @@ export const SCHEMA_LIMITS = {
   DEVICE_KEY_MAX: 20,
   PLAYLIST_NAME_MAX: 80,
   PLAYLIST_URL_MAX: 500,
+  EPG_URL_MAX: 500,
+  ACTIVE_CHANNEL_MAX: 120,
   GLOBAL_USER_MAX: 120,
   GLOBAL_PASS_MAX: 120,
   ANNOUNCEMENT_TITLE_MAX: 100,
@@ -237,6 +251,7 @@ export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   supportContact: '',
   disclaimerText:
     'Este reprodutor não fornece canais, filmes ou séries. Utilize apenas playlists próprias ou com autorização.',
+  epgUrl: '',
   layoutTheme: 'hub',
   announcementTitle: '',
   announcementBody: '',

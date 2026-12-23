@@ -382,6 +382,8 @@ public class NativePlayerPlugin extends Plugin {
         String rawUrl = call.getString("url", "");
         String title = call.getString("title", "Reprodução");
         String group = call.getString("group", "");
+        String epgNow = call.getString("epgNow", "");
+        String epgNext = call.getString("epgNext", "");
         boolean coverFit = !Boolean.FALSE.equals(call.getBoolean("coverFit", true));
 
         if (!isValidHttpUrl(rawUrl)) {
@@ -402,6 +404,8 @@ public class NativePlayerPlugin extends Plugin {
                 intent.putExtra(NativePlayerActivity.EXTRA_URL, trimmedUrl);
                 intent.putExtra(NativePlayerActivity.EXTRA_TITLE, title != null ? title : "Reprodução");
                 intent.putExtra(NativePlayerActivity.EXTRA_GROUP, group != null ? group : "");
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NOW, epgNow != null ? epgNow : "");
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT, epgNext != null ? epgNext : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_COVER_FIT, coverFit);
                 activity.startActivity(intent);
 

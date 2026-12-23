@@ -21,6 +21,7 @@
         "globalListUser": { "type": "string", "description": "Usuário padrão da lista autorizada." },
         "globalListPass": { "type": "string", "description": "Senha padrão da lista autorizada." },
         "globalOutput": { "type": "string", "enum": ["m3u8", "ts"], "description": "Formato de saída padrão da lista M3U." },
+        "epgUrl": { "type": "string", "description": "URL XMLTV opcional para guia de programação (EPG) dos canais." },
         "layoutTheme": { "type": "string", "enum": ["hub", "classic", "compact"], "description": "Layout do player sincronizado automaticamente nos APKs." },
         "announcementTitle": { "type": "string", "description": "Título do aviso exibido na tela de avisos do APK." },
         "announcementBody": { "type": "string", "description": "Mensagem completa do aviso exibido no APK." },
@@ -127,6 +128,7 @@
         "disclaimerText": { "type": "string" },
         "serverDns": { "type": "string" },
         "playlistUrl": { "type": "string" },
+        "epgUrl": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "suspended"] },
         "expiresAt": { "type": "string", "description": "Data ISO YYYY-MM-DD." },
         "layoutTheme": { "type": "string", "enum": ["hub", "classic", "compact"] },
@@ -156,6 +158,19 @@
         "expiresAt",
         "updatedAt"
       ]
+    },
+    "DevicePresence": {
+      "title": "DevicePresence",
+      "description": "Status de presença online e tempo de sessão em minutos sem PII, indexado por SHA-256(MAC:Chave).",
+      "type": "object",
+      "properties": {
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "sessionStartedAt": { "type": "string", "format": "date-time" },
+        "sessionMinutes": { "type": "integer", "description": "Minutos ativos na sessão atual (0 a 10080)." },
+        "activeChannel": { "type": "string", "description": "Nome do canal/conteúdo em reprodução (até 120 caracteres)." },
+        "appMode": { "type": "string", "enum": ["player", "web"] }
+      },
+      "required": ["lastSeenAt", "sessionStartedAt", "sessionMinutes", "activeChannel", "appMode"]
     }
   },
   "auth": {
@@ -181,6 +196,10 @@
     "/deviceConfigs/{lookupHash}": {
       "schema": { "$ref": "#/entities/DeviceConfig" },
       "description": "Configuração sincronizada sem PII acessível apenas por get exato via SHA-256(MAC:Chave), com listagem bloqueada."
+    },
+    "/devicePresence/{lookupHash}": {
+      "schema": { "$ref": "#/entities/DevicePresence" },
+      "description": "Presença em tempo real e tempo em minutos no app, indexada por SHA-256(MAC:Chave) com listagem bloqueada."
     }
   }
 }

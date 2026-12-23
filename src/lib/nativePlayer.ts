@@ -21,6 +21,8 @@ interface NativePlayerPluginBridge {
     title: string;
     group?: string;
     coverFit?: boolean;
+    epgNow?: string;
+    epgNext?: string;
   }): Promise<{ launched: boolean }>;
   fetchText?(options: { url: string }): Promise<{ status: number; body: string; finalUrl?: string }>;
   getAppInfo?(): Promise<NativeAppInfo>;
@@ -130,6 +132,8 @@ export async function playWithNativeExoPlayer(options: {
   title: string;
   group?: string;
   coverFit?: boolean;
+  epgNow?: string;
+  epgNext?: string;
 }): Promise<boolean> {
   const bridge = getBridge();
   if (!bridge) return false;
@@ -141,6 +145,8 @@ export async function playWithNativeExoPlayer(options: {
     title: options.title.trim().slice(0, 120) || 'Reprodução',
     group: (options.group ?? '').trim().slice(0, 60),
     coverFit: Boolean(options.coverFit),
+    epgNow: (options.epgNow ?? '').trim().slice(0, 140),
+    epgNext: (options.epgNext ?? '').trim().slice(0, 140),
   });
   return Boolean(result?.launched);
 }

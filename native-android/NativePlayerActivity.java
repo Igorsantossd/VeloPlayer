@@ -33,6 +33,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
@@ -62,6 +63,8 @@ public class NativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_TITLE = "veloplayer_extra_title";
     public static final String EXTRA_GROUP = "veloplayer_extra_group";
     public static final String EXTRA_COVER_FIT = "veloplayer_extra_cover_fit";
+    public static final String EXTRA_EPG_NOW = "veloplayer_extra_epg_now";
+    public static final String EXTRA_EPG_NEXT = "veloplayer_extra_epg_next";
 
     private static final int[] RESIZE_MODES = new int[] {
             AspectRatioFrameLayout.RESIZE_MODE_FILL,
@@ -105,6 +108,8 @@ public class NativePlayerActivity extends AppCompatActivity {
     private String streamUrl = "";
     private String streamTitle = "Reprodução";
     private String streamGroup = "";
+    private String streamEpgNow = "";
+    private String streamEpgNext = "";
     private int resizeModeIndex = 0;
     private long savedPositionMs = 0L;
 
@@ -127,6 +132,12 @@ public class NativePlayerActivity extends AppCompatActivity {
         streamGroup = intent != null && intent.getStringExtra(EXTRA_GROUP) != null
                 ? intent.getStringExtra(EXTRA_GROUP)
                 : "";
+        streamEpgNow = intent != null && intent.getStringExtra(EXTRA_EPG_NOW) != null
+                ? intent.getStringExtra(EXTRA_EPG_NOW).trim()
+                : "";
+        streamEpgNext = intent != null && intent.getStringExtra(EXTRA_EPG_NEXT) != null
+                ? intent.getStringExtra(EXTRA_EPG_NEXT).trim()
+                : "";
         boolean initialCoverFit = intent == null || intent.getBooleanExtra(EXTRA_COVER_FIT, true);
         resizeModeIndex = initialCoverFit ? 0 : 2;
 
@@ -138,6 +149,9 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         if (!isValidHttpUrl(streamUrl)) {
             showError("Endereço inválido. Use apenas links HTTP ou HTTPS.");
+        } else {
+            // Start preparing immediately for fastest possible first frame
+            initPlayer();
         }
     }
 
@@ -362,15 +376,34 @@ public class NativePlayerActivity extends AppCompatActivity {
         titleBox.addView(titleView);
 
         subtitleView = new TextView(this);
-        subtitleView.setText(streamGroup != null ? streamGroup : "");
+        String initialSubtitle = buildSubtitleText(null);
+        subtitleView.setText(initialSubtitle);
         subtitleView.setTextColor(Color.rgb(180, 190, 205));
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         subtitleView.setMaxLines(1);
         subtitleView.setEllipsize(TextUtils.TruncateAt.END);
-        if (streamGroup == null || streamGroup.trim().isEmpty()) {
+        if (initialSubtitle.isEmpty()) {
             subtitleView.setVisibility(View.GONE);
         }
         titleBox.addView(subtitleView);
+
+        if (!streamEpgNow.isEmpty() || !streamEpgNext.isEmpty()) {
+            TextView epgView = new TextView(this);
+            StringBuilder epgLine = new StringBuilder();
+            if (!streamEpgNow.isEmpty()) {
+                epgLine.append("Agora: ").append(streamEpgNow);
+            }
+            if (!streamEpgNext.isEmpty()) {
+                if (epgLine.length() > 0) epgLine.append("  ·  ");
+                epgLine.append("A seguir: ").append(streamEpgNext);
+            }
+            epgView.setText(epgLine.toString());
+            epgView.setTextColor(Color.rgb(125, 211, 252));
+            epgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            epgView.setMaxLines(1);
+            epgView.setEllipsize(TextUtils.TruncateAt.END);
+            titleBox.addView(epgView);
+        }
         topBar.addView(titleBox);
 
         resizeButton = makeActionButton(RESIZE_LABELS[resizeModeIndex], Color.argb(200, 18, 22, 32));
@@ -492,19 +525,26 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(25000)
+                .setConnectTimeoutMs(6000)
+                .setReadTimeoutMs(10000)
                 .setUserAgent(DEFAULT_USER_AGENT)
                 .setDefaultRequestProperties(defaultHeaders);
 
-        // Increase MPEG-TS search window and allow non-IDR keyframes for live 4K/HEVC IPTV streams
+        // Ultra-fast startup buffer profile: first frame in ~500ms while keeping smooth playback
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(8000, 25000, 500, 1200)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(2000, false)
+                .build();
+
+        // Faster live TS lock while preserving non-IDR keyframe support for 4K/HEVC streams
         DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
                 .setTsExtractorFlags(
                         DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
                                 | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
                 )
-                .setTsExtractorTimestampSearchBytes(112800 * 10);
+                .setTsExtractorTimestampSearchBytes(112800 * 4);
 
         DefaultMediaSourceFactory mediaSourceFactory =
                 new DefaultMediaSourceFactory(httpFactory, extractorsFactory);
@@ -523,6 +563,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         );
 
         player = new ExoPlayer.Builder(this)
+                .setLoadControl(loadControl)
                 .setTrackSelector(trackSelector)
                 .setMediaSourceFactory(mediaSourceFactory)
                 .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
@@ -553,10 +594,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                     tier = "SD";
                 }
                 String resLabel = videoSize.width + "×" + videoSize.height + " (" + tier + ")";
-                String nextText = (streamGroup != null && !streamGroup.trim().isEmpty())
-                        ? streamGroup.trim() + " · " + resLabel
-                        : resLabel;
-                subtitleView.setText(nextText);
+                subtitleView.setText(buildSubtitleText(resLabel));
                 subtitleView.setVisibility(View.VISIBLE);
             }
 
@@ -611,7 +649,13 @@ public class NativePlayerActivity extends AppCompatActivity {
         int idx = Math.max(0, Math.min(currentAttemptIndex, attempts.size() - 1));
         PlaybackAttempt attempt = attempts.get(idx);
 
-        MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(attempt.url));
+        MediaItem.Builder builder = new MediaItem.Builder()
+                .setUri(Uri.parse(attempt.url))
+                .setLiveConfiguration(
+                        new MediaItem.LiveConfiguration.Builder()
+                                .setMaxPlaybackSpeed(1.02f)
+                                .build()
+                );
         if (attempt.forceHls) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8);
         } else if (attempt.forceTs) {
@@ -624,6 +668,17 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         player.setPlayWhenReady(true);
         player.prepare();
+    }
+
+    private String buildSubtitleText(String resLabel) {
+        String grp = streamGroup != null ? streamGroup.trim() : "";
+        if (!grp.isEmpty() && resLabel != null && !resLabel.isEmpty()) {
+            return grp + " · " + resLabel;
+        }
+        if (!grp.isEmpty()) {
+            return grp;
+        }
+        return resLabel != null ? resLabel : "";
     }
 
     private void probeStreamDiagnostics(String startUrl, int expectedGen, String fallbackMsg) {

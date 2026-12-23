@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BellRing,
   Calendar,
+  CalendarClock,
   ChevronRight,
   Clapperboard,
   Film,
@@ -31,7 +32,19 @@ import {
   type SavedPlaylist,
   type WorkspaceBranding,
 } from '../types';
-import { classifyPlaylistItem, fetchAuthorizedM3u, parseM3uText } from '../lib/m3uParser';
+import {
+  classifyPlaylistItem,
+  fetchAuthorizedM3uWithMeta,
+  getCachedM3uSync,
+  parseM3uWithMeta,
+} from '../lib/m3uParser';
+import {
+  fetchEpgFromCandidates,
+  formatEpgTime,
+  getChannelEpgNowNext,
+  resolveEpgCandidateUrls,
+  type EpgIndex,
+} from '../lib/epgParser';
 import { isNativeExoPlayerAvailable, playWithNativeExoPlayer } from '../lib/nativePlayer';
 import { formatIsoPtBr, isValidHttpUrl } from '../lib/validators';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
@@ -49,6 +62,7 @@ interface MediaPlayerViewProps {
   expiresAt?: string;
   onRefreshPanel?: () => void;
   announcementsOpenTrigger?: number;
+  onActiveChannelChange?: (channelName: string) => void;
 }
 
 const FAVORITES_STORAGE_KEY = 'veloplayer_fav_urls_v1';
@@ -190,6 +204,7 @@ export function MediaPlayerView({
   expiresAt,
   onRefreshPanel,
   announcementsOpenTrigger = 0,
+  onActiveChannelChange,
 }: MediaPlayerViewProps) {
   const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
   const layoutTheme: LayoutTheme = branding.layoutTheme ?? 'hub';
@@ -208,7 +223,14 @@ export function MediaPlayerView({
     layoutTheme === 'hub' ? 'hub' : 'catalog',
   );
   const [announcementsOpen, setAnnouncementsOpen] = useState(false);
+  const [epgGuideOpen, setEpgGuideOpen] = useState(false);
+  const [epgSearch, setEpgSearch] = useState('');
+  const [epgIndex, setEpgIndex] = useState<EpgIndex | null>(null);
+  const [epgLoading, setEpgLoading] = useState(false);
+  const [m3uHeaderEpgUrl, setM3uHeaderEpgUrl] = useState<string>('');
+  const [activePlaylistUrl, setActivePlaylistUrl] = useState<string>('');
   const [clockNow, setClockNow] = useState(() => new Date());
+  const [epgTickMs, setEpgTickMs] = useState(() => Date.now());
   const [only4k, setOnly4k] = useState(false);
 
   const [items, setItems] = useState<PlaylistItem[]>([]);
@@ -260,12 +282,16 @@ export function MediaPlayerView({
 
   const openInNativePlayer = async (item: PlaylistItem) => {
     setNativeError('');
+    const epgInfo = getChannelEpgNowNext(epgIndex, item, Date.now());
+    onActiveChannelChange?.(item.name);
     try {
       await playWithNativeExoPlayer({
         url: item.url,
         title: item.name,
         group: item.group,
         coverFit: true,
+        epgNow: epgInfo?.now?.title ?? '',
+        epgNext: epgInfo?.next?.title ?? '',
       });
     } catch (err) {
       setNativeError(
@@ -283,13 +309,45 @@ export function MediaPlayerView({
     setViewMode(layoutTheme === 'hub' ? 'hub' : 'catalog');
   }, [layoutTheme]);
 
-  // Live digital clock on Hub home screen
+  // Keep clock and EPG progress bars accurate every 30s
   useEffect(() => {
-    if (viewMode !== 'hub') return;
-    setClockNow(new Date());
-    const id = window.setInterval(() => setClockNow(new Date()), 30000);
+    const id = window.setInterval(() => {
+      const now = new Date();
+      setClockNow(now);
+      setEpgTickMs(now.getTime());
+    }, 30000);
     return () => window.clearInterval(id);
-  }, [viewMode]);
+  }, []);
+
+  const loadEpgFeed = async (options?: {
+    overrideHeaderEpg?: string;
+    overridePlaylistUrl?: string;
+    forceRefresh?: boolean;
+  }) => {
+    const candidates = resolveEpgCandidateUrls({
+      adminEpgUrl: branding.epgUrl,
+      m3uHeaderEpgUrl: options?.overrideHeaderEpg ?? m3uHeaderEpgUrl,
+      playlistUrl: options?.overridePlaylistUrl ?? (activePlaylistUrl || primarySavedPlaylist?.url),
+    });
+    if (candidates.length === 0) {
+      setEpgIndex(null);
+      return;
+    }
+    setEpgLoading(true);
+    try {
+      const parsed = await fetchEpgFromCandidates(candidates, {
+        forceRefresh: options?.forceRefresh,
+      });
+      setEpgIndex(parsed);
+    } finally {
+      setEpgLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (items.length === 0) return;
+    void loadEpgFeed();
+  }, [branding.epgUrl, m3uHeaderEpgUrl, activePlaylistUrl, items.length > 0]);
 
   // External trigger from top header "Avisos" button
   useEffect(() => {
@@ -317,7 +375,10 @@ export function MediaPlayerView({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (announcementsOpen) {
+      if (epgGuideOpen) {
+        event.preventDefault();
+        setEpgGuideOpen(false);
+      } else if (announcementsOpen) {
         event.preventDefault();
         setAnnouncementsOpen(false);
       } else if (isImportOpen) {
@@ -330,7 +391,7 @@ export function MediaPlayerView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [announcementsOpen, isImportOpen, layoutTheme, viewMode, activeItem]);
+  }, [epgGuideOpen, announcementsOpen, isImportOpen, layoutTheme, viewMode, activeItem]);
 
   useEffect(() => {
     try {
@@ -356,9 +417,16 @@ export function MediaPlayerView({
     return 'live';
   };
 
-  const applyLoadedItems = (parsed: PlaylistItem[], label: string) => {
+  const applyLoadedItems = (
+    parsed: PlaylistItem[],
+    label: string,
+    headerEpg?: string,
+    playlistUrl?: string,
+  ) => {
     setItems(parsed);
     setSourceLabel(label);
+    if (headerEpg !== undefined) setM3uHeaderEpgUrl(headerEpg);
+    if (playlistUrl !== undefined) setActivePlaylistUrl(playlistUrl);
     setActiveTab(pickBestInitialTab(parsed));
     setSelectedGroup('Todas');
     setSearch('');
@@ -368,22 +436,38 @@ export function MediaPlayerView({
     setIsImportOpen(false);
   };
 
-  const loadFromUrl = async (targetUrl: string, label?: string) => {
+  const loadFromUrl = async (
+    targetUrl: string,
+    label?: string,
+    options?: { forceRefresh?: boolean },
+  ) => {
     lastAttemptRef.current = { url: targetUrl, label };
     setImportError('');
+    let fallbackHost = '';
+    try {
+      fallbackHost = new URL(targetUrl).hostname;
+    } catch {
+      fallbackHost = 'Lista';
+    }
+    const resolvedLabel = label || fallbackHost;
+
+    // Instant paint from cache while network updates in background
+    const cached = getCachedM3uSync(targetUrl);
+    if (cached && cached.items.length > 0 && !options?.forceRefresh) {
+      applyLoadedItems(cached.items, resolvedLabel, cached.epgUrl ?? '', targetUrl);
+      setImportLoading(false);
+      return;
+    }
+
     setImportLoading(true);
     try {
-      const parsed = await fetchAuthorizedM3u(targetUrl);
-      if (parsed.length === 0) {
+      const result = await fetchAuthorizedM3uWithMeta(targetUrl, {
+        forceRefresh: options?.forceRefresh,
+      });
+      if (result.items.length === 0) {
         throw new Error('O servidor respondeu, mas nenhum canal válido foi encontrado.');
       }
-      let fallbackHost = '';
-      try {
-        fallbackHost = new URL(targetUrl).hostname;
-      } catch {
-        fallbackHost = 'Lista';
-      }
-      applyLoadedItems(parsed, label || fallbackHost);
+      applyLoadedItems(result.items, resolvedLabel, result.epgUrl ?? '', targetUrl);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao carregar playlist.';
       const isHttpsMixed =
@@ -410,7 +494,7 @@ export function MediaPlayerView({
         ? { url: primarySavedPlaylist.url, label: primarySavedPlaylist.name }
         : null);
     if (!target?.url) return;
-    void loadFromUrl(target.url, target.label);
+    void loadFromUrl(target.url, target.label, { forceRefresh: true });
   };
 
   useEffect(() => {
@@ -420,7 +504,9 @@ export function MediaPlayerView({
     const loadKey = `${targetUrl}|${reloadTrigger}`;
     if (lastKioskLoadKeyRef.current === loadKey) return;
     lastKioskLoadKeyRef.current = loadKey;
-    void loadFromUrl(targetUrl, primarySavedPlaylist?.name || 'Lista liberada');
+    void loadFromUrl(targetUrl, primarySavedPlaylist?.name || 'Lista liberada', {
+      forceRefresh: reloadTrigger > 0,
+    });
   }, [kioskMode, primarySavedPlaylist?.url, primarySavedPlaylist?.name, reloadTrigger]);
 
   useEffect(() => {
@@ -479,10 +565,19 @@ export function MediaPlayerView({
     if (looksHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: false,
-        lowLatencyMode: false,
-        manifestLoadingMaxRetry: 3,
-        levelLoadingMaxRetry: 3,
-        fragLoadingMaxRetry: 4,
+        lowLatencyMode: true,
+        maxBufferLength: 10,
+        maxMaxBufferLength: 24,
+        backBufferLength: 8,
+        startFragPrefetch: true,
+        testBandwidth: false,
+        abrEwmaDefaultEstimate: 5000000,
+        manifestLoadingTimeOut: 8000,
+        levelLoadingTimeOut: 8000,
+        fragLoadingTimeOut: 10000,
+        manifestLoadingMaxRetry: 2,
+        levelLoadingMaxRetry: 2,
+        fragLoadingMaxRetry: 3,
         xhrSetup: (xhr) => {
           xhr.withCredentials = false;
         },
@@ -620,6 +715,7 @@ export function MediaPlayerView({
       void openInNativePlayer(item);
       return;
     }
+    onActiveChannelChange?.(item.name);
     setSelectedId(item.id);
   };
 
@@ -631,12 +727,12 @@ export function MediaPlayerView({
     setImportLoading(true);
     try {
       const content = await file.text();
-      const parsed = parseM3uText(content);
-      if (parsed.length === 0) {
+      const parsed = parseM3uWithMeta(content);
+      if (parsed.items.length === 0) {
         setImportError('Nenhum link http/https válido foi encontrado neste arquivo.');
         return;
       }
-      applyLoadedItems(parsed, file.name);
+      applyLoadedItems(parsed.items, file.name, parsed.epgUrl ?? '', '');
     } catch {
       setImportError('Não foi possível ler o arquivo selecionado.');
     } finally {
@@ -688,6 +784,27 @@ export function MediaPlayerView({
   ];
 
   const isCompactLayout = layoutTheme === 'compact';
+
+  const liveChannels = useMemo(
+    () => items.filter((item) => getItemSection(item) === 'live'),
+    [items],
+  );
+
+  const epgGuideEntries = useMemo(() => {
+    const q = epgSearch.trim().toLowerCase();
+    const entries: { item: PlaylistItem; epg: NonNullable<ReturnType<typeof getChannelEpgNowNext>> }[] = [];
+    for (const item of liveChannels) {
+      if (q && !item.name.toLowerCase().includes(q) && !(item.group || '').toLowerCase().includes(q)) {
+        continue;
+      }
+      const info = getChannelEpgNowNext(epgIndex, item, epgTickMs);
+      if (info) {
+        entries.push({ item, epg: info });
+      }
+      if (entries.length >= 120) break;
+    }
+    return entries;
+  }, [liveChannels, epgIndex, epgTickMs, epgSearch]);
 
   const openHubSection = (tab: CatalogTab) => {
     handleSelectTab(tab);
@@ -981,41 +1098,34 @@ export function MediaPlayerView({
 
             <button
               type="button"
-              onClick={() => setAnnouncementsOpen(true)}
+              onClick={() => setEpgGuideOpen(true)}
               className="group min-h-[104px] sm:min-h-[124px] lg:min-h-[136px] rounded-2xl border bg-[#121620]/85 hover:bg-[#192030] p-4 sm:p-5 flex flex-col justify-between text-left cursor-pointer transition-all"
               style={{
-                borderColor: hasActiveAnnouncement ? accent.primary : '#2A3347',
+                borderColor: epgIndex ? 'rgba(56, 189, 248, 0.4)' : '#2A3347',
               }}
             >
               <div className="flex items-center justify-between gap-2 w-full">
-                <span
-                  className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
-                  style={{
-                    backgroundColor: hasActiveAnnouncement ? accent.soft : 'rgba(255,255,255,0.04)',
-                    borderColor: hasActiveAnnouncement ? accent.border : 'rgba(255,255,255,0.1)',
-                  }}
-                >
-                  <BellRing
-                    className="w-5 h-5"
-                    style={{ color: hasActiveAnnouncement ? accent.text : '#CBD5E1' }}
-                  />
+                <span className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center shrink-0">
+                  <CalendarClock className="w-5 h-5 text-cyan-300" />
                 </span>
-                {hasActiveAnnouncement && (
-                  <span
-                    className="text-[11px] font-semibold"
-                    style={{ color: accent.text }}
-                  >
-                    Novo
+                {epgIndex && (
+                  <span className="font-mono text-xs font-semibold text-cyan-300 tabular-nums">
+                    {epgGuideEntries.length}
                   </span>
                 )}
               </div>
               <div>
-                <p className="font-display text-sm sm:text-lg font-bold text-white">Avisos</p>
+                <p className="font-display text-sm sm:text-lg font-bold text-white">Guia EPG</p>
                 <p className="text-xs text-slate-400 mt-0.5 truncate">
-                  {hasActiveAnnouncement ? announcementTitle || 'Comunicado ativo' : 'Recados e suporte'}
+                  {epgLoading
+                    ? 'Sincronizando guia...'
+                    : epgIndex
+                      ? 'Programação ao vivo'
+                      : 'Sem guia configurado'}
                 </p>
               </div>
             </button>
+
 
             <button
               type="button"
@@ -1134,6 +1244,18 @@ export function MediaPlayerView({
                 >
                   <span>4K</span>
                   <span className="text-[10px] opacity-80 tabular-nums">{fourKCount}</span>
+                </button>
+              )}
+
+              {liveChannels.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setEpgGuideOpen(true)}
+                  title="Abrir guia de programação (EPG)"
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 cursor-pointer transition-all ml-0.5 text-cyan-200 bg-cyan-500/10 border-cyan-400/30 hover:bg-cyan-500/20"
+                >
+                  <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                  <span>EPG</span>
                 </button>
               )}
             </div>
@@ -1571,6 +1693,10 @@ export function MediaPlayerView({
                       {displayedItems.map((item) => {
                         const isSelected = item.id === selectedId;
                         const isFav = favoritesSet.has(item.url);
+                        const epgInfo =
+                          getItemSection(item) === 'live'
+                            ? getChannelEpgNowNext(epgIndex, item, epgTickMs)
+                            : null;
                         return (
                           <div
                             key={item.id}
@@ -1581,9 +1707,9 @@ export function MediaPlayerView({
                             <button
                               type="button"
                               onClick={() => handleCardSelect(item)}
-                              className="flex-1 min-w-0 min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                              className="flex-1 min-w-0 min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
                             >
-                              <div className="min-w-0 flex items-center gap-3">
+                              <div className="min-w-0 flex items-center gap-3 flex-1">
                                 <span
                                   className="w-2 h-2 rounded-full shrink-0"
                                   style={{
@@ -1591,11 +1717,30 @@ export function MediaPlayerView({
                                   }}
                                   aria-hidden="true"
                                 />
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1">
                                   <p className="text-sm font-medium text-slate-100 truncate">
                                     {item.name}
                                   </p>
-                                  <p className="text-xs text-slate-500 truncate">{item.group}</p>
+                                  <p className="text-xs text-slate-500 truncate">
+                                    {epgInfo?.now ? (
+                                      <span className="text-cyan-300">
+                                        {epgInfo.now.title}
+                                      </span>
+                                    ) : (
+                                      item.group
+                                    )}
+                                  </p>
+                                  {epgInfo?.now && (
+                                    <div className="mt-1 h-[2px] w-full max-w-[260px] bg-white/10 overflow-hidden rounded-full">
+                                      <div
+                                        className="h-full"
+                                        style={{
+                                          width: `${epgInfo.progressPct}%`,
+                                          backgroundColor: accent.primary,
+                                        }}
+                                      />
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                               <Play
@@ -1639,13 +1784,16 @@ export function MediaPlayerView({
                         const cardIsPoster =
                           isPosterTab ||
                           (activeTab === 'favorites' && getItemSection(item) !== 'live');
+                        const epgInfo = !cardIsPoster
+                          ? getChannelEpgNowNext(epgIndex, item, epgTickMs)
+                          : null;
                         return (
                           <div
                             key={item.id}
                             className={`group relative rounded-xl border overflow-hidden transition-all duration-150 flex flex-col hover:-translate-y-0.5 ${
                               isSelected
                                 ? 'bg-[#121A2B]'
-                                : 'bg-[#090D16] border-white/[0.08] hover:border-white/25'
+                                : 'bg-[#090D16] border-white/[0.08] hover:border-cyan-400/35'
                             }`}
                             style={
                               isSelected
@@ -1669,11 +1817,28 @@ export function MediaPlayerView({
                                 accentText={accent.text}
                                 quality={quality}
                               />
-                              <div className="px-2.5 py-2 flex-1 flex flex-col justify-between gap-0.5 min-w-0">
+                              <div className="px-2.5 py-2 flex-1 flex flex-col justify-between gap-1 min-w-0">
                                 <p className="text-xs font-semibold text-slate-100 line-clamp-1 leading-snug">
                                   {item.name}
                                 </p>
-                                <p className="text-[11px] text-slate-500 truncate">{item.group}</p>
+                                {epgInfo?.now ? (
+                                  <div className="space-y-1 min-w-0">
+                                    <p className="text-[11px] text-cyan-300/95 truncate leading-tight">
+                                      {epgInfo.now.title}
+                                    </p>
+                                    <div className="h-[2px] w-full bg-white/10 overflow-hidden rounded-full">
+                                      <div
+                                        className="h-full"
+                                        style={{
+                                          width: `${epgInfo.progressPct}%`,
+                                          backgroundColor: accent.primary,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <p className="text-[11px] text-slate-500 truncate">{item.group}</p>
+                                )}
                               </div>
                             </button>
 
@@ -2042,6 +2207,150 @@ export function MediaPlayerView({
               >
                 Voltar ao player
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Futuristic XMLTV EPG Guide Modal */}
+      {epgGuideOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5 pt-safe pb-safe"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="epg-guide-title"
+        >
+          <div className="w-full max-w-4xl bg-[#090D16] border border-cyan-500/25 rounded-2xl overflow-hidden max-h-[90dvh] flex flex-col shadow-[0_24px_80px_rgba(0,0,0,0.65)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-white/[0.08] bg-[#0B101D] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-lg bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center shrink-0">
+                  <CalendarClock className="w-4 h-4 text-cyan-300" />
+                </span>
+                <div className="min-w-0">
+                  <h2
+                    id="epg-guide-title"
+                    className="font-display text-base sm:text-lg font-bold text-white truncate"
+                  >
+                    Guia de Programação (EPG)
+                  </h2>
+                  <p className="text-[11px] text-slate-400 tabular-nums">
+                    {epgLoading
+                      ? 'Baixando programação XMLTV...'
+                      : epgIndex
+                        ? `${epgGuideEntries.length} canal(is) com grade ativa`
+                        : 'Nenhuma grade XMLTV carregada'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void loadEpgFeed({ forceRefresh: true })}
+                  disabled={epgLoading}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] rounded-lg disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${epgLoading ? 'animate-spin' : ''}`} />
+                  Atualizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEpgGuideOpen(false)}
+                  aria-label="Fechar guia EPG"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.06] bg-[#070B13] shrink-0">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={epgSearch}
+                  onChange={(e) => setEpgSearch(e.target.value)}
+                  placeholder="Filtrar canal no guia..."
+                  className="w-full min-h-[38px] bg-[#0B101D] border border-white/[0.09] focus:border-cyan-400/50 rounded-lg pl-9 pr-3 py-1.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-white/[0.06]">
+              {epgLoading && !epgIndex ? (
+                <div className="p-10 text-center space-y-2.5">
+                  <RefreshCw className="w-6 h-6 text-cyan-300 animate-spin mx-auto" />
+                  <p className="text-sm text-slate-300">Sincronizando grade XMLTV dos canais...</p>
+                </div>
+              ) : epgGuideEntries.length === 0 ? (
+                <div className="p-10 text-center space-y-2 max-w-md mx-auto">
+                  <p className="text-sm font-semibold text-white">
+                    {epgIndex
+                      ? 'Nenhum canal encontrado para esta busca'
+                      : 'Sem guia EPG disponível para esta lista'}
+                  </p>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {epgIndex
+                      ? 'Tente buscar outro nome ou limpar o filtro acima.'
+                      : 'O player lê automaticamente o cabeçalho url-tvg da lista M3U, xmltv.php do servidor ou o link XMLTV informado em Servidores / DNS no painel admin.'}
+                  </p>
+                </div>
+              ) : (
+                epgGuideEntries.map(({ item, epg }) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setEpgGuideOpen(false);
+                      handleCardSelect(item);
+                    }}
+                    className="w-full text-left px-4 sm:px-5 py-3.5 hover:bg-white/[0.04] transition-colors flex flex-col sm:flex-row sm:items-center gap-3 cursor-pointer"
+                  >
+                    <div className="sm:w-48 shrink-0 min-w-0">
+                      <p className="text-sm font-semibold text-white truncate">{item.name}</p>
+                      <p className="text-[11px] text-slate-500 truncate">{item.group}</p>
+                    </div>
+
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      {epg.now ? (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-medium text-cyan-300 truncate">
+                              Agora: {epg.now.title}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                              {formatEpgTime(epg.now.startMs)} – {formatEpgTime(epg.now.stopMs)}
+                            </span>
+                          </div>
+                          <div className="h-1 w-full bg-white/10 rounded-full overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${epg.progressPct}%`,
+                                backgroundColor: accent.primary,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {epg.next ? (
+                        <p className="text-xs text-slate-400 truncate tabular-nums">
+                          <span className="font-mono text-slate-500 mr-1.5">
+                            {formatEpgTime(epg.next.startMs)}
+                          </span>
+                          A seguir: {epg.next.title}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <Play
+                      className="hidden sm:block w-4 h-4 shrink-0"
+                      style={{ color: accent.text }}
+                    />
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>

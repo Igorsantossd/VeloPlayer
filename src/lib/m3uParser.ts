@@ -62,7 +62,17 @@ export function classifyPlaylistItem(item: Pick<PlaylistItem, 'name' | 'url' | '
   return 'live';
 }
 
-export function parseM3uText(content: string): PlaylistItem[] {
+export interface ParsedM3uResult {
+  items: PlaylistItem[];
+  epgUrl?: string;
+}
+
+const M3U_CACHE_KEY = 'veloplayer_m3u_cache_v1';
+const M3U_CACHE_TTL_MS = 10 * 60 * 1000;
+const M3U_MAX_LOCAL_CACHE_CHARS = 1_400_000;
+const memoryM3uCache = new Map<string, { ts: number; data: ParsedM3uResult }>();
+
+export function parseM3uWithMeta(content: string): ParsedM3uResult {
   const lines = content
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
@@ -70,18 +80,34 @@ export function parseM3uText(content: string): PlaylistItem[] {
     .filter(Boolean);
 
   const items: PlaylistItem[] = [];
+  let epgUrl: string | undefined;
   let pendingName = '';
   let pendingGroup = 'Geral';
   let pendingLogo: string | undefined;
+  let pendingTvgId: string | undefined;
+  let pendingTvgName: string | undefined;
 
   for (const line of lines) {
+    if (line.startsWith('#EXTM3U')) {
+      const tvgMatch = line.match(/(?:url-tvg|x-tvg-url)="([^"]+)"/i);
+      const rawTvg = tvgMatch?.[1]?.split(',')[0]?.trim();
+      if (rawTvg && isValidHttpUrl(rawTvg)) {
+        epgUrl = rawTvg;
+      }
+      continue;
+    }
+
     if (line.startsWith('#EXTINF')) {
       const groupMatch = line.match(/group-title="([^"]*)"/i);
       const logoMatch = line.match(/tvg-logo="([^"]*)"/i);
+      const tvgIdMatch = line.match(/tvg-id="([^"]*)"/i);
+      const tvgNameMatch = line.match(/tvg-name="([^"]*)"/i);
       const commaIndex = line.lastIndexOf(',');
       pendingGroup = groupMatch?.[1]?.trim() || 'Geral';
       const candidateLogo = logoMatch?.[1]?.trim();
       pendingLogo = candidateLogo && isValidHttpUrl(candidateLogo) ? candidateLogo : undefined;
+      pendingTvgId = tvgIdMatch?.[1]?.trim() || undefined;
+      pendingTvgName = tvgNameMatch?.[1]?.trim() || undefined;
       pendingName = commaIndex >= 0 ? line.slice(commaIndex + 1).trim() : 'Fluxo sem nome';
       continue;
     }
@@ -108,19 +134,27 @@ export function parseM3uText(content: string): PlaylistItem[] {
         url: line,
         group,
         logo: pendingLogo,
+        tvgId: pendingTvgId,
+        tvgName: pendingTvgName,
         section,
       });
 
       pendingName = '';
       pendingGroup = 'Geral';
       pendingLogo = undefined;
+      pendingTvgId = undefined;
+      pendingTvgName = undefined;
     }
   }
 
-  return items;
+  return { items, epgUrl };
 }
 
-async function fetchTextResilient(url: string): Promise<string> {
+export function parseM3uText(content: string): PlaylistItem[] {
+  return parseM3uWithMeta(content).items;
+}
+
+export async function fetchTextResilient(url: string): Promise<string> {
   // 1. Native Android HttpURLConnection (zero CORS, zero Mixed Content, cross-protocol redirects)
   const nativeBody = await fetchTextWithNativeAndroid(url);
   if (nativeBody !== null) {
@@ -154,6 +188,49 @@ async function fetchTextResilient(url: string): Promise<string> {
   return response.text();
 }
 
+function readCachedM3u(url: string): ParsedM3uResult | null {
+  const mem = memoryM3uCache.get(url);
+  if (mem && Date.now() - mem.ts < M3U_CACHE_TTL_MS) {
+    return mem.data;
+  }
+  try {
+    const raw = localStorage.getItem(M3U_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { url?: string; ts?: number; data?: ParsedM3uResult };
+    if (
+      parsed.url === url &&
+      typeof parsed.ts === 'number' &&
+      Date.now() - parsed.ts < M3U_CACHE_TTL_MS &&
+      Array.isArray(parsed.data?.items) &&
+      parsed.data.items.length > 0
+    ) {
+      memoryM3uCache.set(url, { ts: parsed.ts, data: parsed.data });
+      return parsed.data;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeCachedM3u(url: string, data: ParsedM3uResult) {
+  const ts = Date.now();
+  memoryM3uCache.set(url, { ts, data });
+  try {
+    const serialized = JSON.stringify({ url, ts, data });
+    if (serialized.length <= M3U_MAX_LOCAL_CACHE_CHARS) {
+      localStorage.setItem(M3U_CACHE_KEY, serialized);
+    }
+  } catch {
+    // Ignore quota errors on very large playlists
+  }
+}
+
+export function getCachedM3uSync(url: string): ParsedM3uResult | null {
+  if (!isValidHttpUrl(url)) return null;
+  return readCachedM3u(url.trim());
+}
+
 function buildFallbackM3uUrls(originalUrl: string): string[] {
   const candidates = [originalUrl];
   if (/type=m3u_plus/i.test(originalUrl)) {
@@ -165,12 +242,20 @@ function buildFallbackM3uUrls(originalUrl: string): string[] {
   return candidates;
 }
 
-export async function fetchAuthorizedM3u(url: string): Promise<PlaylistItem[]> {
+export async function fetchAuthorizedM3uWithMeta(
+  url: string,
+  options?: { forceRefresh?: boolean },
+): Promise<ParsedM3uResult> {
   if (!isValidHttpUrl(url)) {
     throw new Error('Informe uma URL válida começando com http:// ou https://');
   }
 
   const trimmed = url.trim();
+  if (!options?.forceRefresh) {
+    const cached = readCachedM3u(trimmed);
+    if (cached) return cached;
+  }
+
   const candidates = buildFallbackM3uUrls(trimmed);
   let lastError: Error | null = null;
 
@@ -179,18 +264,21 @@ export async function fetchAuthorizedM3u(url: string): Promise<PlaylistItem[]> {
       const text = await fetchTextResilient(candidate);
       const clean = text.trim();
       if (clean.startsWith('#EXT-X-STREAM-INF') || clean.startsWith('#EXT-X-TARGETDURATION')) {
-        return [
-          {
-            id: `single_${Date.now().toString(36)}`,
-            name: 'Transmissão HLS direta',
-            url: candidate,
-            group: 'Direto',
-          },
-        ];
+        return {
+          items: [
+            {
+              id: `single_${Date.now().toString(36)}`,
+              name: 'Transmissão HLS direta',
+              url: candidate,
+              group: 'Direto',
+            },
+          ],
+        };
       }
 
-      const parsed = parseM3uText(text);
-      if (parsed.length > 0) {
+      const parsed = parseM3uWithMeta(text);
+      if (parsed.items.length > 0) {
+        writeCachedM3u(trimmed, parsed);
         return parsed;
       }
 
@@ -207,4 +295,9 @@ export async function fetchAuthorizedM3u(url: string): Promise<PlaylistItem[]> {
   }
 
   throw lastError ?? new Error('Nenhum fluxo válido encontrado. Verifique se o link aponta para uma lista M3U.');
+}
+
+export async function fetchAuthorizedM3u(url: string): Promise<PlaylistItem[]> {
+  const result = await fetchAuthorizedM3uWithMeta(url);
+  return result.items;
 }

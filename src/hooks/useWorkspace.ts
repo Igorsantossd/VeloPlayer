@@ -16,12 +16,14 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { computeDeviceLookupHash } from '../lib/deviceIdentity';
+import { fetchDevicesPresence } from '../lib/deviceSync';
 import {
   DEFAULT_BRANDING,
   SCHEMA_LIMITS,
   SCHEMA_PATTERNS,
   type AccentKey,
   type ClientDevice,
+  type DevicePresenceRecord,
   type DeviceStatus,
   type LayoutTheme,
   type PlaylistOutput,
@@ -86,6 +88,7 @@ export interface GlobalPlaylistDraft {
   globalListUser: string;
   globalListPass: string;
   globalOutput: PlaylistOutput;
+  epgUrl: string;
 }
 
 export interface AppUpdateDraft {
@@ -147,6 +150,7 @@ function buildDeviceConfigPayload(
     | 'globalListUser'
     | 'globalListPass'
     | 'globalOutput'
+    | 'epgUrl'
     | 'layoutTheme'
     | 'announcementTitle'
     | 'announcementBody'
@@ -175,6 +179,7 @@ function buildDeviceConfigPayload(
     disclaimerText: branding.disclaimerText,
     serverDns: resolved.serverDns,
     playlistUrl: resolved.playlistUrl,
+    epgUrl: (branding.epgUrl ?? '').trim().slice(0, SCHEMA_LIMITS.EPG_URL_MAX),
     status,
     expiresAt,
     layoutTheme: normalizeLayoutTheme(branding.layoutTheme),
@@ -199,6 +204,8 @@ export function useWorkspace() {
   const [servers, setServers] = useState<ServerProfile[]>([]);
   const [devices, setDevices] = useState<ClientDevice[]>([]);
   const [playlists, setPlaylists] = useState<SavedPlaylist[]>([]);
+  const [presenceMap, setPresenceMap] = useState<Map<string, DevicePresenceRecord>>(() => new Map());
+  const [loadingPresence, setLoadingPresence] = useState(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
@@ -209,6 +216,7 @@ export function useWorkspace() {
         setServers([]);
         setDevices([]);
         setPlaylists([]);
+        setPresenceMap(new Map());
         setLoadingData(false);
       }
     });
@@ -320,6 +328,32 @@ export function useWorkspace() {
     ...DEFAULT_BRANDING,
   };
 
+  const refreshPresence = useCallback(async () => {
+    if (!uid || !emailVerified || devices.length === 0) {
+      setPresenceMap(new Map());
+      return;
+    }
+    setLoadingPresence(true);
+    try {
+      const next = await fetchDevicesPresence(devices);
+      setPresenceMap(next);
+    } finally {
+      setLoadingPresence(false);
+    }
+  }, [uid, emailVerified, devices]);
+
+  // Fetch presence once devices load and refresh every 60s while tab is visible
+  useEffect(() => {
+    if (!uid || !emailVerified || devices.length === 0) return;
+    void refreshPresence();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshPresence();
+      }
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [uid, emailVerified, devices, refreshPresence]);
+
   const saveBranding = useCallback(
     async (draft: BrandingDraft) => {
       if (!uid) throw new Error('Faça login para salvar a marca.');
@@ -421,9 +455,13 @@ export function useWorkspace() {
       const globalListUser = draft.globalListUser.trim().slice(0, SCHEMA_LIMITS.GLOBAL_USER_MAX);
       const globalListPass = draft.globalListPass.trim().slice(0, SCHEMA_LIMITS.GLOBAL_PASS_MAX);
       const globalOutput: PlaylistOutput = draft.globalOutput === 'ts' ? 'ts' : 'm3u8';
+      const epgUrl = (draft.epgUrl ?? '').trim();
 
       if (globalDnsUrl && (!isValidHttpUrl(globalDnsUrl) || globalDnsUrl.length > SCHEMA_LIMITS.DNS_URL_MAX)) {
         throw new Error('Informe um DNS válido começando com http:// ou https://.');
+      }
+      if (!isValidOptionalHttpUrl(epgUrl, SCHEMA_LIMITS.EPG_URL_MAX)) {
+        throw new Error('Informe uma URL de EPG XMLTV válida começando com http:// ou https:// (ou deixe em branco).');
       }
       if ((globalDnsUrl || globalListUser || globalListPass) && (!globalDnsUrl || !globalListUser || !globalListPass)) {
         throw new Error('Preencha DNS, usuário e senha da lista (ou deixe os três em branco para limpar).');
@@ -448,6 +486,7 @@ export function useWorkspace() {
           globalListUser,
           globalListPass,
           globalOutput,
+          epgUrl,
           updatedAt: serverTimestamp(),
         };
         const mergedBranding: WorkspaceBranding = {
@@ -456,6 +495,7 @@ export function useWorkspace() {
           globalListUser,
           globalListPass,
           globalOutput,
+          epgUrl,
         };
 
         const batch = writeBatch(db);
@@ -961,6 +1001,7 @@ export function useWorkspace() {
         batch.delete(doc(db, 'workspaces', uid, 'devices', deviceId));
         if (target) {
           const hash = await computeDeviceLookupHash(target.macAddress, target.deviceKey);
+          batch.delete(doc(db, 'devicePresence', hash));
           batch.delete(doc(db, 'deviceConfigs', hash));
         }
         await batch.commit();
@@ -1046,6 +1087,9 @@ export function useWorkspace() {
     servers,
     devices,
     playlists,
+    presenceMap,
+    loadingPresence,
+    refreshPresence,
     saveBranding,
     saveGlobalPlaylist,
     saveAppUpdate,
