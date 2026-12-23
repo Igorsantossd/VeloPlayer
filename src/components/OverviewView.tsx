@@ -166,12 +166,6 @@ export function OverviewView({
                   </div>
                   <p className="text-xs font-mono text-slate-400 tabular-nums mt-0.5 pl-4">
                     {device.macAddress}
-                    {presence.activeChannel ? (
-                      <>
-                        <span className="text-slate-600 mx-1.5" aria-hidden="true">·</span>
-                        <span className="font-sans text-slate-300">{presence.activeChannel}</span>
-                      </>
-                    ) : null}
                   </p>
                 </div>
                 <div className="pl-4 sm:pl-0 text-left sm:text-right shrink-0">

@@ -5,6 +5,13 @@ export interface NativeAppInfo {
   versionName: string;
 }
 
+export interface NativeDeviceIdentity {
+  macAddress: string;
+  deviceKey: string;
+  source: 'android_id' | 'local';
+  persistent: boolean;
+}
+
 export interface ApkDownloadProgress {
   percent: number;
   downloadedBytes: number;
@@ -22,10 +29,21 @@ interface NativePlayerPluginBridge {
     group?: string;
     coverFit?: boolean;
     epgNow?: string;
+    epgNowTime?: string;
     epgNext?: string;
+    epgNextTime?: string;
+    epgProgress?: number;
+    isLive?: boolean;
   }): Promise<{ launched: boolean }>;
   fetchText?(options: { url: string }): Promise<{ status: number; body: string; finalUrl?: string }>;
   getAppInfo?(): Promise<NativeAppInfo>;
+  getDeviceIdentity?(): Promise<{
+    available?: boolean;
+    macAddress?: string;
+    deviceKey?: string;
+    source?: string;
+    persistent?: boolean;
+  }>;
   downloadAndInstallApk?(options: {
     url: string;
   }): Promise<{ status: 'permission_required' | 'installer_launched' }>;
@@ -54,6 +72,32 @@ function getBridge(): NativePlayerPluginBridge | null {
 
 export function isNativeExoPlayerAvailable(): boolean {
   return Boolean(getBridge());
+}
+
+export async function getNativeDeviceIdentity(): Promise<NativeDeviceIdentity | null> {
+  const bridge = getBridge();
+  if (!bridge?.getDeviceIdentity) return null;
+  try {
+    const info = await bridge.getDeviceIdentity();
+    if (
+      !info ||
+      info.available === false ||
+      typeof info.macAddress !== 'string' ||
+      info.macAddress.length !== 17 ||
+      typeof info.deviceKey !== 'string' ||
+      info.deviceKey.trim().length < 4
+    ) {
+      return null;
+    }
+    return {
+      macAddress: info.macAddress.trim().toUpperCase(),
+      deviceKey: info.deviceKey.trim().toUpperCase(),
+      source: 'android_id',
+      persistent: info.persistent !== false,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function getNativeAppInfo(): Promise<NativeAppInfo | null> {
@@ -133,20 +177,32 @@ export async function playWithNativeExoPlayer(options: {
   group?: string;
   coverFit?: boolean;
   epgNow?: string;
+  epgNowTime?: string;
   epgNext?: string;
+  epgNextTime?: string;
+  epgProgress?: number;
+  isLive?: boolean;
 }): Promise<boolean> {
   const bridge = getBridge();
   if (!bridge) return false;
   if (!isValidHttpUrl(options.url)) {
     throw new Error('URL inválida. Use apenas links http:// ou https://.');
   }
+  const safeProgress =
+    typeof options.epgProgress === 'number' && Number.isFinite(options.epgProgress)
+      ? Math.max(0, Math.min(100, Math.round(options.epgProgress)))
+      : 0;
   const result = await bridge.play({
     url: options.url.trim(),
     title: options.title.trim().slice(0, 120) || 'Reprodução',
     group: (options.group ?? '').trim().slice(0, 60),
-    coverFit: Boolean(options.coverFit),
+    coverFit: options.coverFit !== false,
     epgNow: (options.epgNow ?? '').trim().slice(0, 140),
+    epgNowTime: (options.epgNowTime ?? '').trim().slice(0, 40),
     epgNext: (options.epgNext ?? '').trim().slice(0, 140),
+    epgNextTime: (options.epgNextTime ?? '').trim().slice(0, 40),
+    epgProgress: safeProgress,
+    isLive: Boolean(options.isLive),
   });
   return Boolean(result?.launched);
 }

@@ -24,6 +24,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -88,6 +90,64 @@ public class NativePlayerPlugin extends Plugin {
             fallback.put("versionCode", 1);
             fallback.put("versionName", "1.0.0");
             call.resolve(fallback);
+        }
+    }
+
+    @PluginMethod
+    public void getDeviceIdentity(PluginCall call) {
+        try {
+            String androidId = Settings.Secure.getString(
+                    getContext().getContentResolver(),
+                    Settings.Secure.ANDROID_ID
+            );
+            if (androidId == null) {
+                androidId = "";
+            }
+            androidId = androidId.trim().toLowerCase(Locale.US);
+
+            // Guard against blank or legacy emulator sentinel values
+            if (androidId.isEmpty() || "9774d56d682e549c".equals(androidId)) {
+                JSObject unavailable = new JSObject();
+                unavailable.put("available", false);
+                call.resolve(unavailable);
+                return;
+            }
+
+            // Deterministically hash ANDROID_ID (SSAID) into a unique, locally-administered MAC + 6-digit Key.
+            // ANDROID_ID persists across uninstall/reinstall on Android 8+ when signed with the same keystore.
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(("veloplayer:ssaid:" + androidId).getBytes(StandardCharsets.UTF_8));
+
+            int b0 = (hash[0] & 0xFE) | 0x02; // valid unicast, locally-administered MAC byte
+            String macAddress = String.format(
+                    Locale.US,
+                    "%02X:%02X:%02X:%02X:%02X:%02X",
+                    b0,
+                    hash[1] & 0xFF,
+                    hash[2] & 0xFF,
+                    hash[3] & 0xFF,
+                    hash[4] & 0xFF,
+                    hash[5] & 0xFF
+            );
+
+            long keySeed = ((long) (hash[6] & 0xFF) << 24)
+                    | ((long) (hash[7] & 0xFF) << 16)
+                    | ((long) (hash[8] & 0xFF) << 8)
+                    | ((long) (hash[9] & 0xFF));
+            long numericKey = (keySeed & 0x7FFFFFFFL) % 900000L + 100000L;
+            String deviceKey = String.format(Locale.US, "%06d", numericKey);
+
+            JSObject result = new JSObject();
+            result.put("available", true);
+            result.put("macAddress", macAddress);
+            result.put("deviceKey", deviceKey);
+            result.put("source", "android_id");
+            result.put("persistent", true);
+            call.resolve(result);
+        } catch (Exception ex) {
+            JSObject unavailable = new JSObject();
+            unavailable.put("available", false);
+            call.resolve(unavailable);
         }
     }
 
@@ -383,7 +443,11 @@ public class NativePlayerPlugin extends Plugin {
         String title = call.getString("title", "Reprodução");
         String group = call.getString("group", "");
         String epgNow = call.getString("epgNow", "");
+        String epgNowTime = call.getString("epgNowTime", "");
         String epgNext = call.getString("epgNext", "");
+        String epgNextTime = call.getString("epgNextTime", "");
+        int epgProgress = Math.max(0, Math.min(100, call.getInt("epgProgress", 0)));
+        boolean isLive = Boolean.TRUE.equals(call.getBoolean("isLive", false));
         boolean coverFit = !Boolean.FALSE.equals(call.getBoolean("coverFit", true));
 
         if (!isValidHttpUrl(rawUrl)) {
@@ -405,7 +469,11 @@ public class NativePlayerPlugin extends Plugin {
                 intent.putExtra(NativePlayerActivity.EXTRA_TITLE, title != null ? title : "Reprodução");
                 intent.putExtra(NativePlayerActivity.EXTRA_GROUP, group != null ? group : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_NOW, epgNow != null ? epgNow : "");
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NOW_TIME, epgNowTime != null ? epgNowTime : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT, epgNext != null ? epgNext : "");
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT_TIME, epgNextTime != null ? epgNextTime : "");
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_PROGRESS, epgProgress);
+                intent.putExtra(NativePlayerActivity.EXTRA_IS_LIVE, isLive);
                 intent.putExtra(NativePlayerActivity.EXTRA_COVER_FIT, coverFit);
                 activity.startActivity(intent);
 

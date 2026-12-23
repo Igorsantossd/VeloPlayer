@@ -25,7 +25,11 @@ import {
   type WorkspaceBranding,
 } from './types';
 import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
-import { getOrCreateDeviceIdentity, type DeviceIdentity } from './lib/deviceIdentity';
+import {
+  getOrCreateDeviceIdentity,
+  resolvePersistentDeviceIdentity,
+  type DeviceIdentity,
+} from './lib/deviceIdentity';
 import { fetchDeviceConfigByIdentity, sendDevicePresenceHeartbeat } from './lib/deviceSync';
 import {
   downloadAndInstallNativeApk,
@@ -97,8 +101,6 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   }, []);
 
   const sessionStartedAtRef = useRef<number>(Date.now());
-  const activeChannelRef = useRef<string>('');
-  const channelDebounceRef = useRef<number | null>(null);
 
   const branding: WorkspaceBranding = syncedConfig
     ? {
@@ -181,17 +183,14 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     return () => window.clearInterval(timer);
   }, [isActiveAndUnlocked, syncedConfig?.playlistUrl, syncWithPanel]);
 
-  const emitPresence = useCallback(
-    (channelOverride?: string) => {
-      if (!isActiveAndUnlocked) return;
-      void sendDevicePresenceHeartbeat(deviceIdentity, {
-        sessionStartedAtMs: sessionStartedAtRef.current,
-        activeChannel: channelOverride ?? activeChannelRef.current,
-        appMode: 'player',
-      });
-    },
-    [deviceIdentity, isActiveAndUnlocked],
-  );
+  const emitPresence = useCallback(() => {
+    if (!isActiveAndUnlocked) return;
+    void sendDevicePresenceHeartbeat(deviceIdentity, {
+      sessionStartedAtMs: sessionStartedAtRef.current,
+      activeChannel: '',
+      appMode: 'player',
+    });
+  }, [deviceIdentity, isActiveAndUnlocked]);
 
   // Send real-time MAC presence heartbeat on unlock, visibility return, and every 2 minutes
   useEffect(() => {
@@ -211,24 +210,8 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVis);
-      if (channelDebounceRef.current !== null) {
-        window.clearTimeout(channelDebounceRef.current);
-      }
     };
   }, [isActiveAndUnlocked, emitPresence]);
-
-  const handleActiveChannelChange = useCallback(
-    (channelName: string) => {
-      activeChannelRef.current = channelName;
-      if (channelDebounceRef.current !== null) {
-        window.clearTimeout(channelDebounceRef.current);
-      }
-      channelDebounceRef.current = window.setTimeout(() => {
-        emitPresence(channelName);
-      }, 1500);
-    },
-    [emitPresence],
-  );
 
   const handleCopy = async (value: string, field: 'mac' | 'key' | 'both') => {
     try {
@@ -432,6 +415,12 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
               {subtitle}
             </p>
 
+            {deviceIdentity.isPersistent && (
+              <p className="text-xs text-cyan-300/90 pt-0.5">
+                Identidade única permanente vinculada a este dispositivo.
+              </p>
+            )}
+
             {syncedConfig?.supportContact && (
               <p className="text-xs text-slate-300 pt-0.5 break-words">
                 Suporte: {syncedConfig.supportContact}
@@ -632,7 +621,6 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             expiresAt={syncedConfig.expiresAt}
             onRefreshPanel={() => void syncWithPanel(true)}
             announcementsOpenTrigger={announcementsTrigger}
-            onActiveChannelChange={handleActiveChannelChange}
             kioskMode
           />
         ) : (
@@ -1043,7 +1031,26 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
 }
 
 export default function App() {
-  const deviceIdentity = useMemo(() => getOrCreateDeviceIdentity(), []);
+  const [deviceIdentity, setDeviceIdentity] = useState<DeviceIdentity>(() =>
+    getOrCreateDeviceIdentity(),
+  );
+
+  useEffect(() => {
+    let active = true;
+    void resolvePersistentDeviceIdentity().then((resolved) => {
+      if (!active || !resolved) return;
+      setDeviceIdentity((prev) =>
+        prev.macAddress === resolved.macAddress &&
+        prev.deviceKey === resolved.deviceKey &&
+        prev.isPersistent === resolved.isPersistent
+          ? prev
+          : resolved,
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <ErrorBoundary>

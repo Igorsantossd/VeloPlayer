@@ -363,12 +363,6 @@ export function DevicesView({
                           )}
                         </span>
                       </div>
-                      {online && presence?.activeChannel && (
-                        <div className="col-span-2 flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-slate-500">Assistindo</span>
-                          <span className="text-slate-200 truncate">{presence.activeChannel}</span>
-                        </div>
-                      )}
                       <div className="col-span-2 flex items-center justify-between gap-2 pt-1.5 border-t border-[#232A3B]/80">
                         <span className="text-[11px] text-slate-500">Validade</span>
                         <span className="font-mono text-slate-300 tabular-nums">
@@ -472,9 +466,6 @@ export function DevicesView({
                               <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
                               Online · {formatMinutesPtBr(presence.sessionMinutes)}
                             </p>
-                            {presence.activeChannel && (
-                              <p className="text-slate-400 truncate">{presence.activeChannel}</p>
-                            )}
                           </div>
                         ) : presence ? (
                           <div className="space-y-0.5 text-slate-400">

@@ -62,7 +62,6 @@ interface MediaPlayerViewProps {
   expiresAt?: string;
   onRefreshPanel?: () => void;
   announcementsOpenTrigger?: number;
-  onActiveChannelChange?: (channelName: string) => void;
 }
 
 const FAVORITES_STORAGE_KEY = 'veloplayer_fav_urls_v1';
@@ -204,7 +203,6 @@ export function MediaPlayerView({
   expiresAt,
   onRefreshPanel,
   announcementsOpenTrigger = 0,
-  onActiveChannelChange,
 }: MediaPlayerViewProps) {
   const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
   const layoutTheme: LayoutTheme = branding.layoutTheme ?? 'hub';
@@ -265,6 +263,8 @@ export function MediaPlayerView({
   const [coverFit, setCoverFit] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
   const [backdropFailed, setBackdropFailed] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
+  const hudTimerRef = useRef<number | null>(null);
 
   const nativePlayerAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
   const [nativeError, setNativeError] = useState('');
@@ -282,8 +282,12 @@ export function MediaPlayerView({
 
   const openInNativePlayer = async (item: PlaylistItem) => {
     setNativeError('');
-    const epgInfo = getChannelEpgNowNext(epgIndex, item, Date.now());
-    onActiveChannelChange?.(item.name);
+    const isLive = getItemSection(item) === 'live';
+    const epgInfo = isLive ? getChannelEpgNowNext(epgIndex, item, Date.now()) : null;
+    const epgNowTime = epgInfo?.now
+      ? `${formatEpgTime(epgInfo.now.startMs)} – ${formatEpgTime(epgInfo.now.stopMs)}`
+      : '';
+    const epgNextTime = epgInfo?.next ? formatEpgTime(epgInfo.next.startMs) : '';
     try {
       await playWithNativeExoPlayer({
         url: item.url,
@@ -291,7 +295,11 @@ export function MediaPlayerView({
         group: item.group,
         coverFit: true,
         epgNow: epgInfo?.now?.title ?? '',
+        epgNowTime,
         epgNext: epgInfo?.next?.title ?? '',
+        epgNextTime,
+        epgProgress: epgInfo?.progressPct ?? 0,
+        isLive,
       });
     } catch (err) {
       setNativeError(
@@ -299,6 +307,48 @@ export function MediaPlayerView({
       );
     }
   };
+
+  const closeFullscreenPlayer = () => {
+    setSelectedId(null);
+    if (document.fullscreenElement && document.exitFullscreen) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  };
+
+  const bumpHudVisibility = () => {
+    setHudVisible(true);
+    if (hudTimerRef.current !== null) {
+      window.clearTimeout(hudTimerRef.current);
+      hudTimerRef.current = null;
+    }
+    hudTimerRef.current = window.setTimeout(() => {
+      setHudVisible(false);
+    }, 3800);
+  };
+
+  useEffect(() => {
+    if (!activeItem || nativePlayerAvailable) {
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+        hudTimerRef.current = null;
+      }
+      return;
+    }
+    bumpHudVisibility();
+    // Attempt native browser fullscreen right away when opening content
+    const shell = playerShellRef.current;
+    if (shell?.requestFullscreen && !document.fullscreenElement) {
+      void shell.requestFullscreen().catch(() => {
+        // Fallback fixed inset-0 overlay remains active in restricted WebViews
+      });
+    }
+    return () => {
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+        hudTimerRef.current = null;
+      }
+    };
+  }, [activeItem, nativePlayerAvailable]);
 
   useEffect(() => {
     setBackdropFailed(false);
@@ -384,7 +434,10 @@ export function MediaPlayerView({
       } else if (isImportOpen) {
         event.preventDefault();
         setIsImportOpen(false);
-      } else if (layoutTheme === 'hub' && viewMode === 'catalog' && !activeItem) {
+      } else if (activeItem) {
+        event.preventDefault();
+        closeFullscreenPlayer();
+      } else if (layoutTheme === 'hub' && viewMode === 'catalog') {
         event.preventDefault();
         setViewMode('hub');
       }
@@ -715,8 +768,8 @@ export function MediaPlayerView({
       void openInNativePlayer(item);
       return;
     }
-    onActiveChannelChange?.(item.name);
     setSelectedId(item.id);
+    setHudVisible(true);
   };
 
   const handleFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1367,11 +1420,23 @@ export function MediaPlayerView({
                 </div>
               )}
 
-          {activeItem && !nativePlayerAvailable && (
-            <div className="shrink-0 space-y-2">
+          {activeItem && !nativePlayerAvailable && (() => {
+            const activeIsLive = getItemSection(activeItem) === 'live';
+            const activeEpg = activeIsLive ? getChannelEpgNowNext(epgIndex, activeItem, epgTickMs) : null;
+            const activeQuality = detectStreamQuality(activeItem.name);
+            const showChrome = hudVisible || !isPlaying || buffering || Boolean(playbackError);
+            return (
               <div
                 ref={playerShellRef}
-                className="relative aspect-video w-full max-h-[50dvh] rounded-xl overflow-hidden bg-black border border-[#232A3B]"
+                onMouseMove={bumpHudVisibility}
+                onClick={() => {
+                  if (hudVisible && isPlaying && !buffering && !playbackError) {
+                    setHudVisible(false);
+                  } else {
+                    bumpHudVisibility();
+                  }
+                }}
+                className="fixed inset-0 z-[60] w-screen h-[100dvh] bg-[#04060B] overflow-hidden select-none"
               >
                 <video
                   ref={videoRef}
@@ -1395,116 +1460,240 @@ export function MediaPlayerView({
                   className={`w-full h-full bg-black ${coverFit ? 'object-cover' : 'object-contain'}`}
                 />
 
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(null)}
-                  aria-label="Fechar player"
-                  className="absolute top-3 right-3 z-20 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-black/65 hover:bg-black/85 text-white cursor-pointer"
+                {/* Top futuristic obsidian glass HUD */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`fixed inset-x-0 top-0 z-20 pt-safe px-safe transition-opacity duration-200 ${
+                    showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                  }`}
+                  style={{
+                    background:
+                      'linear-gradient(180deg, rgba(4,7,14,0.92) 0%, rgba(4,7,14,0.58) 65%, transparent 100%)',
+                  }}
                 >
-                  <X className="w-4 h-4" />
-                </button>
+                  <div className="px-4 sm:px-6 py-3.5 sm:py-4 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={closeFullscreenPlayer}
+                        aria-label="Fechar player"
+                        className="min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B1221]/85 hover:bg-[#121D33] border border-cyan-400/25 hover:border-cyan-300/60 rounded-xl backdrop-blur-md cursor-pointer shrink-0 transition-colors"
+                      >
+                        <ArrowLeft className="w-4 h-4 text-cyan-300" />
+                        <span>Voltar</span>
+                      </button>
 
-                {buffering && !playbackError && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/45 pointer-events-none">
-                    <div className="flex items-center gap-2.5 text-sm text-white">
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      Carregando transmissão...
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h2 className="font-display text-base sm:text-lg font-bold text-white truncate">
+                            {activeItem.name}
+                          </h2>
+                          {activeQuality && (
+                            <span
+                              className="font-mono text-[11px] font-bold tracking-wider shrink-0"
+                              style={{ color: activeQuality === '4K' ? accent.text : '#38BDF8' }}
+                            >
+                              {activeQuality}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-300 truncate">
+                          {activeItem.group}
+                          {activeIsLive && (
+                            <>
+                              <span className="text-slate-500 mx-1.5" aria-hidden="true">·</span>
+                              <span className="text-cyan-300 font-medium">Ao vivo</span>
+                            </>
+                          )}
+                        </p>
+                      </div>
                     </div>
+
+                    <span className="hidden sm:inline font-mono text-sm font-semibold text-slate-200 tabular-nums shrink-0">
+                      {formatClock(clockNow)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Loading state */}
+                {buffering && !playbackError && (
+                  <div className="fixed inset-0 z-10 flex flex-col items-center justify-center bg-[#04060B]/55 pointer-events-none gap-2.5">
+                    <RefreshCw className="w-9 h-9 text-cyan-300 animate-spin" />
+                    <p className="text-sm font-semibold text-white">{activeItem.name}</p>
+                    <p className="text-xs text-cyan-300/90">Conectando em tela cheia...</p>
                   </div>
                 )}
 
+                {/* Error state */}
                 {playbackError && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/85 p-5 text-center">
-                    <AlertCircle className="w-7 h-7 text-rose-400 mb-2.5" />
-                    <p className="text-xs sm:text-sm font-medium text-white max-w-md">
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="fixed inset-0 z-30 flex flex-col items-center justify-center bg-[#04060B]/92 p-6 text-center gap-3"
+                  >
+                    <AlertCircle className="w-9 h-9 text-rose-400" />
+                    <p className="text-sm sm:text-base font-medium text-white max-w-md">
                       {playbackError}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setReloadTick((n) => n + 1)}
-                      className="mt-3.5 min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer"
-                      style={{ backgroundColor: accent.primary }}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Tentar novamente
-                    </button>
+                    <div className="flex items-center gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setReloadTick((n) => n + 1)}
+                        className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white rounded-xl cursor-pointer"
+                        style={{ backgroundColor: accent.primary }}
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                        Tentar novamente
+                      </button>
+                      <button
+                        type="button"
+                        onClick={closeFullscreenPlayer}
+                        className="min-h-[44px] px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-200 bg-white/10 hover:bg-white/15 rounded-xl cursor-pointer"
+                      >
+                        Voltar
+                      </button>
+                    </div>
                   </div>
                 )}
 
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-3 sm:px-4 py-2.5 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const v = videoRef.current;
-                        if (!v) return;
-                        if (v.paused) {
-                          v.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
-                        } else {
-                          v.pause();
-                          setIsPlaying(false);
-                        }
-                      }}
-                      aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
-                      className="w-9 h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer"
-                    >
-                      {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const v = videoRef.current;
-                        if (!v) return;
-                        v.muted = !v.muted;
-                        setIsMuted(v.muted);
-                      }}
-                      aria-label={isMuted ? 'Ativar áudio' : 'Silenciar'}
-                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
-                    >
-                      {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                    </button>
-                    <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-medium text-white truncate">
-                        {activeItem.name}
-                      </p>
-                      <p className="text-[11px] text-slate-300 truncate">{activeItem.group}</p>
-                    </div>
-                  </div>
+                {/* Bottom futuristic EPG + transport glass HUD */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`fixed inset-x-0 bottom-0 z-20 pb-safe px-safe transition-opacity duration-200 ${
+                    showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                  }`}
+                  style={{
+                    background:
+                      'linear-gradient(0deg, rgba(4,7,14,0.95) 0%, rgba(4,7,14,0.68) 65%, transparent 100%)',
+                  }}
+                >
+                  <div className="px-4 sm:px-6 pb-4 sm:pb-5 pt-6 space-y-3 max-w-6xl mx-auto">
+                    {activeEpg && (activeEpg.now || activeEpg.next) && (
+                      <div className="bg-[#070C17]/88 backdrop-blur-md border border-cyan-400/25 rounded-xl px-4 py-2.5 space-y-1.5">
+                        {activeEpg.now && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-3 text-xs sm:text-sm">
+                              <span className="font-semibold text-white truncate">
+                                Agora · {activeEpg.now.title}
+                              </span>
+                              <span className="font-mono text-xs text-cyan-300 tabular-nums shrink-0">
+                                {formatEpgTime(activeEpg.now.startMs)} – {formatEpgTime(activeEpg.now.stopMs)}
+                              </span>
+                            </div>
+                            <div className="h-1 w-full bg-white/10 rounded-full overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-cyan-400"
+                                style={{ width: `${activeEpg.progressPct}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {activeEpg.next && (
+                          <p className="text-xs text-slate-300 truncate tabular-nums">
+                            <span className="font-mono text-slate-400 mr-1.5">
+                              {formatEpgTime(activeEpg.next.startMs)}
+                            </span>
+                            A seguir · {activeEpg.next.title}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setCoverFit((v) => !v)}
-                      className="hidden sm:inline-flex px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/20 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {coverFit ? 'Ajustar' : 'Preencher'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setReloadTick((n) => n + 1)}
-                      aria-label="Recarregar transmissão"
-                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const el = playerShellRef.current;
-                        if (!el) return;
-                        if (document.fullscreenElement) void document.exitFullscreen();
-                        else if (el.requestFullscreen) void el.requestFullscreen();
-                      }}
-                      aria-label="Tela cheia"
-                      className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
-                    >
-                      <Maximize2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center justify-between gap-3 bg-[#090F1E]/85 backdrop-blur-md border border-white/[0.1] rounded-xl px-3 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = videoRef.current;
+                            if (!v) return;
+                            if (v.paused) {
+                              v.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+                            } else {
+                              v.pause();
+                              setIsPlaying(false);
+                            }
+                            bumpHudVisibility();
+                          }}
+                          aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
+                          className="min-h-[44px] min-w-[44px] rounded-xl text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                          style={{ backgroundColor: accent.primary }}
+                        >
+                          {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const v = videoRef.current;
+                            if (!v) return;
+                            v.muted = !v.muted;
+                            setIsMuted(v.muted);
+                            bumpHudVisibility();
+                          }}
+                          aria-label={isMuted ? 'Ativar áudio' : 'Silenciar'}
+                          className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {liveChannels.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (document.fullscreenElement && document.exitFullscreen) {
+                                void document.exitFullscreen().catch(() => {});
+                              }
+                              setEpgGuideOpen(true);
+                              bumpHudVisibility();
+                            }}
+                            className="min-h-[44px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <CalendarClock className="w-4 h-4" />
+                            <span className="hidden sm:inline">EPG</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoverFit((v) => !v);
+                            bumpHudVisibility();
+                          }}
+                          className="hidden sm:inline-flex min-h-[44px] items-center px-3.5 text-xs font-semibold text-slate-100 bg-white/[0.08] hover:bg-white/[0.15] rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {coverFit ? 'Ajustar' : 'Preencher'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReloadTick((n) => n + 1);
+                            bumpHudVisibility();
+                          }}
+                          aria-label="Recarregar transmissão"
+                          className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const el = playerShellRef.current;
+                            if (!el) return;
+                            if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+                            else if (el.requestFullscreen) void el.requestFullscreen().catch(() => {});
+                            bumpHudVisibility();
+                          }}
+                          aria-label="Alternar tela cheia"
+                          className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Maximize2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Grid container (flat hairline, zero nested card clutter) */}
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -1721,25 +1910,30 @@ export function MediaPlayerView({
                                   <p className="text-sm font-medium text-slate-100 truncate">
                                     {item.name}
                                   </p>
-                                  <p className="text-xs text-slate-500 truncate">
-                                    {epgInfo?.now ? (
-                                      <span className="text-cyan-300">
-                                        {epgInfo.now.title}
-                                      </span>
-                                    ) : (
-                                      item.group
-                                    )}
-                                  </p>
-                                  {epgInfo?.now && (
-                                    <div className="mt-1 h-[2px] w-full max-w-[260px] bg-white/10 overflow-hidden rounded-full">
-                                      <div
-                                        className="h-full"
-                                        style={{
-                                          width: `${epgInfo.progressPct}%`,
-                                          backgroundColor: accent.primary,
-                                        }}
-                                      />
+                                  {epgInfo?.now ? (
+                                    <div className="space-y-1 mt-0.5 min-w-0">
+                                      <div className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="text-cyan-300 truncate">
+                                          {epgInfo.now.title}
+                                        </span>
+                                        <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                                          {formatEpgTime(epgInfo.now.startMs)}–{formatEpgTime(epgInfo.now.stopMs)}
+                                        </span>
+                                      </div>
+                                      <div className="h-[2px] w-full max-w-[300px] bg-white/10 overflow-hidden rounded-full">
+                                        <div
+                                          className="h-full bg-cyan-400"
+                                          style={{ width: `${epgInfo.progressPct}%` }}
+                                        />
+                                      </div>
+                                      {epgInfo.next && (
+                                        <p className="text-[11px] text-slate-400 truncate tabular-nums">
+                                          {formatEpgTime(epgInfo.next.startMs)} · {epgInfo.next.title}
+                                        </p>
+                                      )}
                                     </div>
+                                  ) : (
+                                    <p className="text-xs text-slate-500 truncate">{item.group}</p>
                                   )}
                                 </div>
                               </div>
@@ -1823,18 +2017,19 @@ export function MediaPlayerView({
                                 </p>
                                 {epgInfo?.now ? (
                                   <div className="space-y-1 min-w-0">
-                                    <p className="text-[11px] text-cyan-300/95 truncate leading-tight">
+                                    <p className="text-[11px] text-cyan-300 truncate leading-tight">
                                       {epgInfo.now.title}
                                     </p>
                                     <div className="h-[2px] w-full bg-white/10 overflow-hidden rounded-full">
                                       <div
-                                        className="h-full"
-                                        style={{
-                                          width: `${epgInfo.progressPct}%`,
-                                          backgroundColor: accent.primary,
-                                        }}
+                                        className="h-full bg-cyan-400"
+                                        style={{ width: `${epgInfo.progressPct}%` }}
                                       />
                                     </div>
+                                    <p className="text-[10px] font-mono text-slate-400 truncate tabular-nums">
+                                      {formatEpgTime(epgInfo.now.startMs)}–{formatEpgTime(epgInfo.now.stopMs)}
+                                      {epgInfo.next ? ` · ${epgInfo.next.title}` : ''}
+                                    </p>
                                   </div>
                                 ) : (
                                   <p className="text-[11px] text-slate-500 truncate">{item.group}</p>
@@ -2214,7 +2409,7 @@ export function MediaPlayerView({
       {/* Futuristic XMLTV EPG Guide Modal */}
       {epgGuideOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5 pt-safe pb-safe"
+          className="fixed inset-0 z-[75] bg-black/80 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5 pt-safe pb-safe"
           role="dialog"
           aria-modal="true"
           aria-labelledby="epg-guide-title"

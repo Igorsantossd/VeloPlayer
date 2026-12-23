@@ -1,17 +1,31 @@
+import { getNativeDeviceIdentity } from './nativePlayer';
 import { generateDeviceKey, generateMacAddress, normalizeMacInput } from './validators';
 
 const DEVICE_MAC_KEY = 'veloplayer_device_mac_v1';
 const DEVICE_KEY_KEY = 'veloplayer_device_key_v1';
+const DEVICE_PERSISTENT_KEY = 'veloplayer_device_persistent_v1';
 
 export interface DeviceIdentity {
   macAddress: string;
   deviceKey: string;
+  isPersistent?: boolean;
+}
+
+function persistDeviceIdentityCache(identity: DeviceIdentity) {
+  try {
+    localStorage.setItem(DEVICE_MAC_KEY, identity.macAddress);
+    localStorage.setItem(DEVICE_KEY_KEY, identity.deviceKey);
+    localStorage.setItem(DEVICE_PERSISTENT_KEY, identity.isPersistent ? '1' : '0');
+  } catch {
+    // Ignore restricted WebView storage errors
+  }
 }
 
 export function getOrCreateDeviceIdentity(): DeviceIdentity {
   try {
     let mac = localStorage.getItem(DEVICE_MAC_KEY);
     let key = localStorage.getItem(DEVICE_KEY_KEY);
+    const isPersistent = localStorage.getItem(DEVICE_PERSISTENT_KEY) === '1';
 
     if (!mac || mac.length !== 17) {
       mac = generateMacAddress();
@@ -23,13 +37,26 @@ export function getOrCreateDeviceIdentity(): DeviceIdentity {
       localStorage.setItem(DEVICE_KEY_KEY, key);
     }
 
-    return { macAddress: mac, deviceKey: key };
+    return { macAddress: mac, deviceKey: key, isPersistent };
   } catch {
     return {
       macAddress: generateMacAddress(),
       deviceKey: generateDeviceKey(),
+      isPersistent: false,
     };
   }
+}
+
+export async function resolvePersistentDeviceIdentity(): Promise<DeviceIdentity | null> {
+  const nativeId = await getNativeDeviceIdentity();
+  if (!nativeId) return null;
+  const resolved: DeviceIdentity = {
+    macAddress: nativeId.macAddress,
+    deviceKey: nativeId.deviceKey,
+    isPersistent: nativeId.persistent,
+  };
+  persistDeviceIdentityCache(resolved);
+  return resolved;
 }
 
 // Pure-JS SHA-256 (FIPS 180-4) fallback for WebViews where crypto.subtle is unavailable (e.g. http://)

@@ -6,6 +6,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -16,6 +17,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -64,7 +66,11 @@ public class NativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_GROUP = "veloplayer_extra_group";
     public static final String EXTRA_COVER_FIT = "veloplayer_extra_cover_fit";
     public static final String EXTRA_EPG_NOW = "veloplayer_extra_epg_now";
+    public static final String EXTRA_EPG_NOW_TIME = "veloplayer_extra_epg_now_time";
     public static final String EXTRA_EPG_NEXT = "veloplayer_extra_epg_next";
+    public static final String EXTRA_EPG_NEXT_TIME = "veloplayer_extra_epg_next_time";
+    public static final String EXTRA_EPG_PROGRESS = "veloplayer_extra_epg_progress";
+    public static final String EXTRA_IS_LIVE = "veloplayer_extra_is_live";
 
     private static final int[] RESIZE_MODES = new int[] {
             AspectRatioFrameLayout.RESIZE_MODE_FILL,
@@ -99,9 +105,12 @@ public class NativePlayerActivity extends AppCompatActivity {
     private ExoPlayer player;
     private PlayerView playerView;
     private LinearLayout topBar;
+    private LinearLayout epgBottomBar;
+    private LinearLayout loadingOverlay;
     private LinearLayout errorOverlay;
     private TextView errorMessageView;
     private TextView subtitleView;
+    private TextView resolutionBadgeView;
     private Button resizeButton;
     private Button retryButton;
 
@@ -109,7 +118,11 @@ public class NativePlayerActivity extends AppCompatActivity {
     private String streamTitle = "Reprodução";
     private String streamGroup = "";
     private String streamEpgNow = "";
+    private String streamEpgNowTime = "";
     private String streamEpgNext = "";
+    private String streamEpgNextTime = "";
+    private int streamEpgProgress = 0;
+    private boolean streamIsLive = false;
     private int resizeModeIndex = 0;
     private long savedPositionMs = 0L;
 
@@ -135,9 +148,19 @@ public class NativePlayerActivity extends AppCompatActivity {
         streamEpgNow = intent != null && intent.getStringExtra(EXTRA_EPG_NOW) != null
                 ? intent.getStringExtra(EXTRA_EPG_NOW).trim()
                 : "";
+        streamEpgNowTime = intent != null && intent.getStringExtra(EXTRA_EPG_NOW_TIME) != null
+                ? intent.getStringExtra(EXTRA_EPG_NOW_TIME).trim()
+                : "";
         streamEpgNext = intent != null && intent.getStringExtra(EXTRA_EPG_NEXT) != null
                 ? intent.getStringExtra(EXTRA_EPG_NEXT).trim()
                 : "";
+        streamEpgNextTime = intent != null && intent.getStringExtra(EXTRA_EPG_NEXT_TIME) != null
+                ? intent.getStringExtra(EXTRA_EPG_NEXT_TIME).trim()
+                : "";
+        streamEpgProgress = intent != null
+                ? Math.max(0, Math.min(100, intent.getIntExtra(EXTRA_EPG_PROGRESS, 0)))
+                : 0;
+        streamIsLive = intent != null && intent.getBooleanExtra(EXTRA_IS_LIVE, false);
         boolean initialCoverFit = intent == null || intent.getBooleanExtra(EXTRA_COVER_FIT, true);
         resizeModeIndex = initialCoverFit ? 0 : 2;
 
@@ -271,16 +294,74 @@ public class NativePlayerActivity extends AppCompatActivity {
         playerView.setUseController(true);
         playerView.setShowNextButton(false);
         playerView.setShowPreviousButton(false);
-        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
+        playerView.setControllerShowTimeoutMs(3500);
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER);
         playerView.setResizeMode(RESIZE_MODES[resizeModeIndex]);
         playerView.setControllerVisibilityListener(
                 (PlayerView.ControllerVisibilityListener) visibility -> {
-                    if (topBar != null && (errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE)) {
+                    boolean showHud = errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE;
+                    if (topBar != null && showHud) {
                         topBar.setVisibility(visibility);
+                    }
+                    if (epgBottomBar != null && showHud) {
+                        epgBottomBar.setVisibility(visibility);
+                    }
+                    if (visibility == View.GONE) {
+                        enterImmersiveMode();
                     }
                 }
         );
         root.addView(playerView);
+
+        // Sleek obsidian buffering overlay shown while locking onto stream
+        loadingOverlay = new LinearLayout(this);
+        loadingOverlay.setOrientation(LinearLayout.VERTICAL);
+        loadingOverlay.setGravity(Gravity.CENTER);
+        loadingOverlay.setBackgroundColor(Color.argb(145, 5, 8, 15));
+        loadingOverlay.setClickable(false);
+        loadingOverlay.setFocusable(false);
+        loadingOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminate(true);
+        spinner.getIndeterminateDrawable().setColorFilter(
+                Color.rgb(56, 189, 248),
+                android.graphics.PorterDuff.Mode.SRC_IN
+        );
+        LinearLayout.LayoutParams spinParams = new LinearLayout.LayoutParams(dp(42), dp(42));
+        spinner.setLayoutParams(spinParams);
+        loadingOverlay.addView(spinner);
+
+        TextView loadingLabel = new TextView(this);
+        loadingLabel.setText(streamTitle);
+        loadingLabel.setTextColor(Color.WHITE);
+        loadingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        loadingLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        loadingLabel.setMaxLines(1);
+        loadingLabel.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams loadLabelParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        loadLabelParams.setMargins(dp(24), dp(12), dp(24), 0);
+        loadingLabel.setLayoutParams(loadLabelParams);
+        loadingOverlay.addView(loadingLabel);
+
+        TextView loadingSub = new TextView(this);
+        loadingSub.setText("Conectando em tela cheia...");
+        loadingSub.setTextColor(Color.rgb(125, 211, 252));
+        loadingSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams loadSubParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        loadSubParams.setMargins(0, dp(4), 0, 0);
+        loadingSub.setLayoutParams(loadSubParams);
+        loadingOverlay.addView(loadingSub);
+        root.addView(loadingOverlay);
 
         // Error overlay sits underneath topBar so title & header actions stay crisp and clickable
         errorOverlay = new LinearLayout(this);
@@ -335,14 +416,14 @@ public class NativePlayerActivity extends AppCompatActivity {
         errorOverlay.addView(errorActions);
         root.addView(errorOverlay);
 
-        // Top translucent bar added AFTER errorOverlay so controls never dim behind the error scrim
+        // Top futuristic obsidian glass HUD bar
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(14), dp(12), dp(14), dp(12));
+        topBar.setPadding(dp(16), dp(14), dp(16), dp(18));
         GradientDrawable topGradient = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] { Color.argb(215, 7, 9, 13), Color.argb(0, 7, 9, 13) }
+                new int[] { Color.argb(232, 5, 8, 15), Color.argb(140, 5, 8, 15), Color.argb(0, 5, 8, 15) }
         );
         topBar.setBackground(topGradient);
         FrameLayout.LayoutParams topBarParams = new FrameLayout.LayoutParams(
@@ -352,7 +433,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         );
         topBar.setLayoutParams(topBarParams);
 
-        Button backBtn = makeActionButton("← Voltar", Color.argb(200, 18, 22, 32));
+        Button backBtn = makeActionButton("← Voltar", Color.argb(210, 12, 18, 32));
         backBtn.setOnClickListener(v -> finish());
         topBar.addView(backBtn);
 
@@ -363,22 +444,45 @@ public class NativePlayerActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 1f
         );
-        titleBoxParams.setMargins(dp(12), 0, dp(12), 0);
+        titleBoxParams.setMargins(dp(14), 0, dp(14), 0);
         titleBox.setLayoutParams(titleBoxParams);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView titleView = new TextView(this);
         titleView.setText(streamTitle);
         titleView.setTextColor(Color.WHITE);
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         titleView.setMaxLines(1);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
-        titleBox.addView(titleView);
+        titleRow.addView(titleView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                0f
+        ));
+
+        resolutionBadgeView = new TextView(this);
+        resolutionBadgeView.setTextColor(Color.rgb(56, 189, 248));
+        resolutionBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        resolutionBadgeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        resolutionBadgeView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams resParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        resParams.setMarginStart(dp(10));
+        resolutionBadgeView.setLayoutParams(resParams);
+        titleRow.addView(resolutionBadgeView);
+
+        titleBox.addView(titleRow);
 
         subtitleView = new TextView(this);
         String initialSubtitle = buildSubtitleText(null);
         subtitleView.setText(initialSubtitle);
-        subtitleView.setTextColor(Color.rgb(180, 190, 205));
+        subtitleView.setTextColor(Color.rgb(148, 163, 184));
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         subtitleView.setMaxLines(1);
         subtitleView.setEllipsize(TextUtils.TruncateAt.END);
@@ -386,27 +490,9 @@ public class NativePlayerActivity extends AppCompatActivity {
             subtitleView.setVisibility(View.GONE);
         }
         titleBox.addView(subtitleView);
-
-        if (!streamEpgNow.isEmpty() || !streamEpgNext.isEmpty()) {
-            TextView epgView = new TextView(this);
-            StringBuilder epgLine = new StringBuilder();
-            if (!streamEpgNow.isEmpty()) {
-                epgLine.append("Agora: ").append(streamEpgNow);
-            }
-            if (!streamEpgNext.isEmpty()) {
-                if (epgLine.length() > 0) epgLine.append("  ·  ");
-                epgLine.append("A seguir: ").append(streamEpgNext);
-            }
-            epgView.setText(epgLine.toString());
-            epgView.setTextColor(Color.rgb(125, 211, 252));
-            epgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            epgView.setMaxLines(1);
-            epgView.setEllipsize(TextUtils.TruncateAt.END);
-            titleBox.addView(epgView);
-        }
         topBar.addView(titleBox);
 
-        resizeButton = makeActionButton(RESIZE_LABELS[resizeModeIndex], Color.argb(200, 18, 22, 32));
+        resizeButton = makeActionButton(RESIZE_LABELS[resizeModeIndex], Color.argb(210, 12, 18, 32));
         resizeButton.setOnClickListener(v -> cycleResizeMode());
         LinearLayout.LayoutParams resizeParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -416,26 +502,132 @@ public class NativePlayerActivity extends AppCompatActivity {
         resizeButton.setLayoutParams(resizeParams);
         topBar.addView(resizeButton);
 
-        Button reloadBtn = makeActionButton("↻", Color.argb(200, 18, 22, 32));
+        Button reloadBtn = makeActionButton("↻", Color.argb(210, 12, 18, 32));
         reloadBtn.setOnClickListener(v -> restartFromFirstAttempt());
         topBar.addView(reloadBtn);
 
         root.addView(topBar);
+
+        // Futuristic bottom EPG glass strip (shown above ExoPlayer's native transport bar when visible)
+        if (!streamEpgNow.isEmpty() || !streamEpgNext.isEmpty()) {
+            epgBottomBar = new LinearLayout(this);
+            epgBottomBar.setOrientation(LinearLayout.VERTICAL);
+            epgBottomBar.setPadding(dp(16), dp(10), dp(16), dp(10));
+            epgBottomBar.setBackground(roundedBg(
+                    Color.argb(220, 7, 11, 22),
+                    12,
+                    Color.argb(95, 56, 189, 248)
+            ));
+            FrameLayout.LayoutParams epgParams = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+            );
+            int marginBottom = streamIsLive ? dp(58) : dp(96);
+            epgParams.setMargins(dp(18), 0, dp(18), marginBottom);
+            epgBottomBar.setLayoutParams(epgParams);
+
+            if (!streamEpgNow.isEmpty()) {
+                LinearLayout nowRow = new LinearLayout(this);
+                nowRow.setOrientation(LinearLayout.HORIZONTAL);
+                nowRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                TextView nowText = new TextView(this);
+                nowText.setText("Agora · " + streamEpgNow);
+                nowText.setTextColor(Color.WHITE);
+                nowText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                nowText.setTypeface(Typeface.DEFAULT_BOLD);
+                nowText.setMaxLines(1);
+                nowText.setEllipsize(TextUtils.TruncateAt.END);
+                nowRow.addView(nowText, new LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                ));
+
+                if (!streamEpgNowTime.isEmpty()) {
+                    TextView nowTimeView = new TextView(this);
+                    nowTimeView.setText(streamEpgNowTime);
+                    nowTimeView.setTextColor(Color.rgb(125, 211, 252));
+                    nowTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    nowTimeView.setTypeface(Typeface.MONOSPACE);
+                    LinearLayout.LayoutParams ntParams = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                    );
+                    ntParams.setMarginStart(dp(10));
+                    nowTimeView.setLayoutParams(ntParams);
+                    nowRow.addView(nowTimeView);
+                }
+                epgBottomBar.addView(nowRow);
+
+                // Sleek cyan EPG progress bar (weighted fill for consistent rendering across Android TV/phones)
+                LinearLayout.LayoutParams barRowParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(3)
+                );
+                barRowParams.setMargins(0, dp(6), 0, 0);
+                View fill = new View(this);
+                fill.setBackground(roundedBg(Color.rgb(56, 189, 248), 3, Color.TRANSPARENT));
+                LinearLayout progressLine = new LinearLayout(this);
+                progressLine.setOrientation(LinearLayout.HORIZONTAL);
+                progressLine.setBackground(roundedBg(Color.argb(55, 255, 255, 255), 3, Color.TRANSPARENT));
+                progressLine.setLayoutParams(barRowParams);
+                progressLine.setWeightSum(100f);
+                progressLine.addView(fill, new LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        Math.max(2f, (float) streamEpgProgress)
+                ));
+                View rest = new View(this);
+                progressLine.addView(rest, new LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        Math.max(0f, 100f - Math.max(2f, (float) streamEpgProgress))
+                ));
+                epgBottomBar.addView(progressLine);
+            }
+
+            if (!streamEpgNext.isEmpty()) {
+                TextView nextView = new TextView(this);
+                String nextPrefix = streamEpgNextTime.isEmpty() ? "A seguir · " : "A seguir (" + streamEpgNextTime + ") · ";
+                nextView.setText(nextPrefix + streamEpgNext);
+                nextView.setTextColor(Color.rgb(148, 163, 184));
+                nextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                nextView.setMaxLines(1);
+                nextView.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                );
+                nextParams.setMargins(0, dp(5), 0, 0);
+                nextView.setLayoutParams(nextParams);
+                epgBottomBar.addView(nextView);
+            }
+
+            root.addView(epgBottomBar);
+        }
 
         // Keep controls safely inside camera cutouts, notches, and TV overscan edges
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets safe = insets.getInsets(
                     WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.systemBars()
             );
-            int baseH = dp(14);
-            int baseV = dp(12);
+            int baseH = dp(16);
+            int baseV = dp(14);
             if (topBar != null) {
                 topBar.setPadding(
                         baseH + safe.left,
                         baseV + safe.top,
                         baseH + safe.right,
-                        baseV
+                        dp(18)
                 );
+            }
+            if (epgBottomBar != null) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) epgBottomBar.getLayoutParams();
+                int marginBottom = streamIsLive ? dp(58) : dp(96);
+                lp.setMargins(dp(18) + safe.left, 0, dp(18) + safe.right, marginBottom + safe.bottom);
+                epgBottomBar.setLayoutParams(lp);
             }
             if (errorOverlay != null) {
                 errorOverlay.setPadding(
@@ -479,15 +671,15 @@ public class NativePlayerActivity extends AppCompatActivity {
         StateListDrawable states = new StateListDrawable();
         states.addState(
                 new int[] { android.R.attr.state_focused },
-                roundedBg(bgColor, 8, Color.WHITE)
+                roundedBg(bgColor, 10, Color.rgb(56, 189, 248))
         );
         states.addState(
                 new int[] { android.R.attr.state_pressed },
-                roundedBg(bgColor, 8, Color.argb(180, 255, 255, 255))
+                roundedBg(bgColor, 10, Color.argb(220, 125, 211, 252))
         );
         states.addState(
                 new int[] {},
-                roundedBg(bgColor, 8, Color.argb(75, 255, 255, 255))
+                roundedBg(bgColor, 10, Color.argb(75, 148, 163, 184))
         );
         btn.setBackground(states);
         return btn;
@@ -504,6 +696,12 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private void enterImmersiveMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         WindowInsetsControllerCompat controller =
                 WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
@@ -512,6 +710,14 @@ public class NativePlayerActivity extends AppCompatActivity {
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             );
             controller.hide(WindowInsetsCompat.Type.systemBars());
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            enterImmersiveMode();
         }
     }
 
@@ -572,18 +778,29 @@ public class NativePlayerActivity extends AppCompatActivity {
         player.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int playbackState) {
-                if (playbackState == Player.STATE_READY) {
+                if (playbackState == Player.STATE_BUFFERING) {
+                    if (loadingOverlay != null && (errorOverlay == null || errorOverlay.getVisibility() != View.VISIBLE)) {
+                        loadingOverlay.setVisibility(View.VISIBLE);
+                    }
+                } else if (playbackState == Player.STATE_READY) {
                     probeGeneration++;
                     hideError();
+                    if (loadingOverlay != null) {
+                        loadingOverlay.setVisibility(View.GONE);
+                    }
+                } else if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    if (loadingOverlay != null) {
+                        loadingOverlay.setVisibility(View.GONE);
+                    }
                 }
             }
 
             @Override
             public void onVideoSizeChanged(@NonNull VideoSize videoSize) {
-                if (subtitleView == null || videoSize.width <= 0 || videoSize.height <= 0) {
+                if (videoSize.width <= 0 || videoSize.height <= 0) {
                     return;
                 }
-                String tier = "";
+                String tier;
                 if (videoSize.height >= 2000 || videoSize.width >= 3600) {
                     tier = "4K";
                 } else if (videoSize.height >= 1000 || videoSize.width >= 1800) {
@@ -593,9 +810,15 @@ public class NativePlayerActivity extends AppCompatActivity {
                 } else {
                     tier = "SD";
                 }
-                String resLabel = videoSize.width + "×" + videoSize.height + " (" + tier + ")";
-                subtitleView.setText(buildSubtitleText(resLabel));
-                subtitleView.setVisibility(View.VISIBLE);
+                if (resolutionBadgeView != null) {
+                    resolutionBadgeView.setText(tier);
+                    resolutionBadgeView.setVisibility(View.VISIBLE);
+                }
+                if (subtitleView != null) {
+                    String resLabel = videoSize.width + "×" + videoSize.height;
+                    subtitleView.setText(buildSubtitleText(resLabel));
+                    subtitleView.setVisibility(View.VISIBLE);
+                }
             }
 
             @Override
@@ -834,6 +1057,9 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private void showError(String message) {
+        if (loadingOverlay != null) {
+            loadingOverlay.setVisibility(View.GONE);
+        }
         if (errorMessageView != null) {
             errorMessageView.setText(message);
         }
@@ -842,6 +1068,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         if (topBar != null) {
             topBar.setVisibility(View.VISIBLE);
+        }
+        if (epgBottomBar != null) {
+            epgBottomBar.setVisibility(View.GONE);
         }
         if (retryButton != null) {
             retryButton.requestFocus();
