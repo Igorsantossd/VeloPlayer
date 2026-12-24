@@ -3,6 +3,7 @@ import { BellRing, Check, Grid2x2, LayoutGrid, List, RotateCcw } from 'lucide-re
 import {
   ACCENT_PRESETS,
   DEFAULT_BRANDING,
+  DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
   LAYOUT_THEME_OPTIONS,
   SCHEMA_LIMITS,
   type AccentKey,
@@ -12,6 +13,7 @@ import {
 import type { BrandingDraft } from '../hooks/useWorkspace';
 import { isValidHttpUrl, sanitizeQuotaMessage } from '../lib/validators';
 import { BrandLogo } from './BrandLogo';
+import futuristicBackdropAsset from '../assets/images/futuristic_player_backdrop_1798118430180.jpg';
 
 interface BrandingViewProps {
   branding: WorkspaceBranding;
@@ -24,6 +26,8 @@ function buildDraft(branding: WorkspaceBranding): BrandingDraft {
     tagline: branding.tagline,
     logoUrl: branding.logoUrl,
     backdropUrl: branding.backdropUrl,
+    firstAccessBackdropUrl:
+      branding.firstAccessBackdropUrl ?? DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
     accentColor: branding.accentColor,
     supportContact: branding.supportContact,
     disclaimerText: branding.disclaimerText,
@@ -179,6 +183,64 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
                   placeholder="https://sua-marca.exemplo/fundo.jpg"
                   className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
                 />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="brand-first-access-bg"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Imagem de fundo do primeiro acesso (futurista)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      firstAccessBackdropUrl: DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
+                    })
+                  }
+                  className="text-[11px] font-medium text-sky-400 hover:text-sky-300 cursor-pointer"
+                >
+                  Usar padrão futurista
+                </button>
+              </div>
+              <input
+                id="brand-first-access-bg"
+                type="text"
+                maxLength={SCHEMA_LIMITS.BACKDROP_URL_MAX}
+                value={draft.firstAccessBackdropUrl}
+                onChange={(e) =>
+                  setDraft({ ...draft, firstAccessBackdropUrl: e.target.value })
+                }
+                placeholder="https://sua-marca.exemplo/tela-inicial.jpg"
+                className="w-full min-h-[42px] bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Exibida na tela inicial de ativação (MAC e Chave) logo após instalar o app.
+              </p>
+              <div className="mt-2.5 relative h-24 rounded-lg overflow-hidden border border-[#232A3B] bg-[#04070D]">
+                <img
+                  src={
+                    draft.firstAccessBackdropUrl &&
+                    draft.firstAccessBackdropUrl !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
+                      ? draft.firstAccessBackdropUrl
+                      : futuristicBackdropAsset
+                  }
+                  alt="Prévia do fundo do primeiro acesso"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover object-center opacity-80"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#04070D]/80 via-transparent to-transparent flex items-end p-2">
+                  <span className="text-[11px] font-medium text-slate-200">
+                    {draft.firstAccessBackdropUrl &&
+                    draft.firstAccessBackdropUrl !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
+                      ? 'Imagem personalizada ativa'
+                      : 'Fundo futurista padrão'}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -359,6 +421,7 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
                   tagline: DEFAULT_BRANDING.tagline,
                   logoUrl: DEFAULT_BRANDING.logoUrl,
                   backdropUrl: DEFAULT_BRANDING.backdropUrl,
+                  firstAccessBackdropUrl: DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
                   accentColor: DEFAULT_BRANDING.accentColor,
                   supportContact: DEFAULT_BRANDING.supportContact,
                   disclaimerText: DEFAULT_BRANDING.disclaimerText,

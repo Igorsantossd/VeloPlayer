@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   ACCENT_PRESETS,
+  type BranchRecord,
   type ClientDevice,
   type DevicePresenceRecord,
   type ServerProfile,
@@ -41,6 +42,7 @@ interface DevicesViewProps {
   branding: WorkspaceBranding;
   devices: ClientDevice[];
   servers: ServerProfile[];
+  branches?: BranchRecord[];
   presenceMap: Map<string, DevicePresenceRecord>;
   loadingPresence: boolean;
   onRefreshPresence: () => Promise<void>;
@@ -67,6 +69,7 @@ function makeEmptyDraft(servers: ServerProfile[]): DeviceDraft {
     clientName: '',
     deviceKey: generateDeviceKey(),
     serverId: servers[0]?.id ?? '',
+    branchId: '',
     playlistUrl: '',
     status: 'active',
     expiresAt: addDaysToIso(getTodayIso(), 30),
@@ -78,6 +81,7 @@ export function DevicesView({
   branding,
   devices,
   servers,
+  branches = [],
   presenceMap,
   loadingPresence,
   onRefreshPresence,
@@ -101,6 +105,7 @@ export function DevicesView({
   const [pendingDelete, setPendingDelete] = useState<ClientDevice | null>(null);
 
   const serverMap = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
+  const branchMap = useMemo(() => new Map(branches.map((b) => [b.id, b])), [branches]);
   const onlineCount = useMemo(
     () => devices.filter((d) => isPresenceOnline(presenceMap.get(d.id))).length,
     [devices, presenceMap],
@@ -138,6 +143,7 @@ export function DevicesView({
       clientName: device.clientName,
       deviceKey: device.deviceKey,
       serverId: device.serverId,
+      branchId: device.branchId ?? '',
       playlistUrl: device.playlistUrl,
       status: device.status,
       expiresAt: device.expiresAt,
@@ -316,6 +322,7 @@ export function DevicesView({
               {filteredDevices.map((device) => {
                 const state = getDeviceState(device);
                 const serverName = serverMap.get(device.serverId)?.name;
+                const branchName = device.branchId ? branchMap.get(device.branchId)?.name : '';
                 const presence = presenceMap.get(device.id);
                 const online = isPresenceOnline(presence);
                 return (
@@ -327,6 +334,7 @@ export function DevicesView({
                         </p>
                         <p className="text-xs text-slate-400 truncate mt-0.5">
                           {serverName || 'Sem servidor vinculado'}
+                          {branchName ? ` · ${branchName}` : ''}
                         </p>
                       </div>
                       <span
@@ -457,15 +465,18 @@ export function DevicesView({
                 {filteredDevices.map((device) => {
                   const state = getDeviceState(device);
                   const serverName = serverMap.get(device.serverId)?.name;
+                  const branchName = device.branchId ? branchMap.get(device.branchId)?.name : '';
                   const presence = presenceMap.get(device.id);
                   const online = isPresenceOnline(presence);
                   return (
                     <tr key={device.id} className="hover:bg-white/[0.02]">
                       <td className="py-3 px-4">
                         <p className="font-medium text-slate-100">{device.clientName}</p>
-                        {device.notes && (
+                        {(branchName || device.notes) && (
                           <p className="text-xs text-slate-500 truncate max-w-[200px]">
-                            {device.notes}
+                            {[branchName ? `Filial: ${branchName}` : '', device.notes]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </p>
                         )}
                       </td>
@@ -771,19 +782,39 @@ export function DevicesView({
                 </div>
 
                 <div>
-                  <label htmlFor="dev-notes" className="block text-xs font-medium text-slate-300 mb-1">
-                    Observações
+                  <label htmlFor="dev-branch" className="block text-xs font-medium text-slate-300 mb-1">
+                    Filial (opcional)
                   </label>
-                  <input
-                    id="dev-notes"
-                    type="text"
-                    maxLength={240}
-                    value={draft.notes}
-                    onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
-                    placeholder="Smart TV, Android TV, etc."
-                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
-                  />
+                  <select
+                    id="dev-branch"
+                    value={draft.branchId ?? ''}
+                    onChange={(e) => setDraft({ ...draft, branchId: e.target.value })}
+                    className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none"
+                  >
+                    <option value="">Sem filial vinculada</option>
+                    {branches.map((branch) => (
+                      <option key={branch.id} value={branch.id}>
+                        {branch.name}
+                        {branch.city ? ` (${branch.city})` : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              </div>
+
+              <div>
+                <label htmlFor="dev-notes" className="block text-xs font-medium text-slate-300 mb-1">
+                  Observações
+                </label>
+                <input
+                  id="dev-notes"
+                  type="text"
+                  maxLength={240}
+                  value={draft.notes}
+                  onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                  placeholder="Smart TV, Android TV, etc."
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none"
+                />
               </div>
 
               {formError && (

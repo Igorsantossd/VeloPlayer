@@ -61,6 +61,7 @@ function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | 
     tagline: str(f, 'tagline'),
     logoUrl: str(f, 'logoUrl'),
     backdropUrl: str(f, 'backdropUrl'),
+    firstAccessBackdropUrl: str(f, 'firstAccessBackdropUrl'),
     accentColor,
     supportContact: str(f, 'supportContact'),
     disclaimerText: str(f, 'disclaimerText'),

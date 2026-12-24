@@ -30,10 +30,16 @@ import {
   SCHEMA_LIMITS,
   SCHEMA_PATTERNS,
   type AccentKey,
+  type BranchRecord,
+  type BranchStatus,
   type ClientDevice,
   type ClientPixRequestRecord,
+  type DeviceAccessLogRecord,
   type DevicePresenceRecord,
   type DeviceStatus,
+  type IpRuleAction,
+  type IpRuleRecord,
+  type IpRuleType,
   type LayoutTheme,
   type MercadoPagoConfig,
   type PixPaymentRecord,
@@ -44,6 +50,11 @@ import {
   type ServerStatus,
   type WorkspaceBranding,
 } from '../types';
+import {
+  compilePublicSecurityPolicy,
+  isValidIpRuleValue,
+  normalizeIpRuleValue,
+} from '../lib/ipSecurity';
 import {
   addDaysToIso,
   buildGlobalM3uUrl,
@@ -62,6 +73,7 @@ export interface BrandingDraft {
   tagline: string;
   logoUrl: string;
   backdropUrl: string;
+  firstAccessBackdropUrl: string;
   accentColor: AccentKey;
   supportContact: string;
   disclaimerText: string;
@@ -83,9 +95,30 @@ export interface DeviceDraft {
   clientName: string;
   deviceKey: string;
   serverId: string;
+  branchId?: string;
   playlistUrl: string;
   status: DeviceStatus;
   expiresAt: string;
+  notes: string;
+}
+
+export interface BranchDraft {
+  name: string;
+  code: string;
+  managerName: string;
+  city: string;
+  state: string;
+  status: BranchStatus;
+  maxDevices: number;
+  notes: string;
+}
+
+export interface IpRuleDraft {
+  label: string;
+  type: IpRuleType;
+  value: string;
+  action: IpRuleAction;
+  enabled: boolean;
   notes: string;
 }
 
@@ -227,6 +260,7 @@ function buildDeviceConfigPayload(
     | 'pixMonthlyPriceCents'
     | 'pixMonthlyDays'
     | 'pixApiBaseUrl'
+    | 'firstAccessBackdropUrl'
   >,
   serverDns: string,
   playlistUrl: string,
@@ -238,12 +272,15 @@ function buildDeviceConfigPayload(
   const safePixApiBase = isValidOptionalHttpsUrl(rawPixApiBase, SCHEMA_LIMITS.PIX_API_URL_MAX)
     ? rawPixApiBase
     : '';
+  const rawFirstBackdrop = (branding.firstAccessBackdropUrl ?? '').trim();
+  const safeFirstBackdrop = isValidBackdropUrl(rawFirstBackdrop) ? rawFirstBackdrop : '';
   return {
     ownerId,
     appName: branding.appName,
     tagline: branding.tagline,
     logoUrl: branding.logoUrl,
     backdropUrl: branding.backdropUrl,
+    firstAccessBackdropUrl: safeFirstBackdrop,
     accentColor: branding.accentColor,
     supportContact: branding.supportContact,
     disclaimerText: branding.disclaimerText,
@@ -286,12 +323,15 @@ function buildPublicPixOfferPayload(
     | 'pixMonthlyPriceCents'
     | 'pixMonthlyDays'
     | 'pixApiBaseUrl'
+    | 'firstAccessBackdropUrl'
   >,
 ) {
   const rawPixApiBase = (branding.pixApiBaseUrl ?? '').trim();
   const safePixApiBase = isValidOptionalHttpsUrl(rawPixApiBase, SCHEMA_LIMITS.PIX_API_URL_MAX)
     ? rawPixApiBase
     : '';
+  const rawFirstBackdrop = (branding.firstAccessBackdropUrl ?? '').trim();
+  const safeFirstBackdrop = isValidBackdropUrl(rawFirstBackdrop) ? rawFirstBackdrop : '';
   return {
     ownerId,
     appName: (branding.appName || 'VeloPlayer').slice(0, SCHEMA_LIMITS.APP_NAME_MAX),
@@ -305,6 +345,7 @@ function buildPublicPixOfferPayload(
     ),
     pixMonthlyDays: Math.max(1, Math.min(3650, Math.trunc(branding.pixMonthlyDays ?? 30))),
     pixApiBaseUrl: safePixApiBase,
+    firstAccessBackdropUrl: safeFirstBackdrop,
     updatedAt: serverTimestamp(),
   };
 }
@@ -317,6 +358,9 @@ export function useWorkspace() {
   const [servers, setServers] = useState<ServerProfile[]>([]);
   const [devices, setDevices] = useState<ClientDevice[]>([]);
   const [playlists, setPlaylists] = useState<SavedPlaylist[]>([]);
+  const [branches, setBranches] = useState<BranchRecord[]>([]);
+  const [ipRules, setIpRules] = useState<IpRuleRecord[]>([]);
+  const [accessLogs, setAccessLogs] = useState<DeviceAccessLogRecord[]>([]);
   const [mercadoPagoConfig, setMercadoPagoConfig] = useState<MercadoPagoConfig | null>(null);
   const [pixPayments, setPixPayments] = useState<PixPaymentRecord[]>([]);
   const [clientPixRequests, setClientPixRequests] = useState<ClientPixRequestRecord[]>([]);
@@ -334,6 +378,9 @@ export function useWorkspace() {
         setServers([]);
         setDevices([]);
         setPlaylists([]);
+        setBranches([]);
+        setIpRules([]);
+        setAccessLogs([]);
         setMercadoPagoConfig(null);
         setPixPayments([]);
         setClientPixRequests([]);
@@ -502,11 +549,80 @@ export function useWorkspace() {
       (error) => handleFirestoreError(error, OperationType.LIST, pixPath),
     );
 
+    const branchesPath = `workspaces/${uid}/branches`;
+    const branchesQuery = query(
+      collection(db, branchesPath),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+    const unsubBranches = onSnapshot(
+      branchesQuery,
+      (snapshot) => {
+        const list: BranchRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as Omit<BranchRecord, 'id'>),
+          id: d.id,
+        }));
+        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+        setBranches(list);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, branchesPath),
+    );
+
+    const ipRulesPath = `workspaces/${uid}/ipRules`;
+    const ipRulesQuery = query(
+      collection(db, ipRulesPath),
+      where('ownerId', '==', uid),
+      limit(200),
+    );
+    const unsubIpRules = onSnapshot(
+      ipRulesQuery,
+      (snapshot) => {
+        const list: IpRuleRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as Omit<IpRuleRecord, 'id'>),
+          id: d.id,
+        }));
+        list.sort((a, b) => {
+          const at = a.createdAt?.toMillis?.() ?? 0;
+          const bt = b.createdAt?.toMillis?.() ?? 0;
+          return bt - at;
+        });
+        setIpRules(list);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, ipRulesPath),
+    );
+
+    const accessLogsPath = 'deviceAccessLogs';
+    const accessLogsQuery = query(
+      collection(db, accessLogsPath),
+      where('ownerId', '==', uid),
+      limit(150),
+    );
+    const unsubAccessLogs = onSnapshot(
+      accessLogsQuery,
+      (snapshot) => {
+        const list: DeviceAccessLogRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as Omit<DeviceAccessLogRecord, 'id'>),
+          id: d.id,
+        }));
+        list.sort((a, b) => {
+          const at = a.createdAt?.toMillis?.() ?? 0;
+          const bt = b.createdAt?.toMillis?.() ?? 0;
+          if (bt !== at) return bt - at;
+          return b.id.localeCompare(a.id);
+        });
+        setAccessLogs(list);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, accessLogsPath),
+    );
+
     return () => {
       cancelled = true;
       unsubServers();
       unsubDevices();
       unsubPlaylists();
+      unsubBranches();
+      unsubIpRules();
+      unsubAccessLogs();
       unsubPix();
       unsubClientReq();
     };
@@ -536,6 +652,7 @@ export function useWorkspace() {
       mercadoPagoConfig.monthlyPriceCents,
       mercadoPagoConfig.monthlyDays,
       defaultPixApiBase,
+      branding.firstAccessBackdropUrl ?? '',
     ].join('|');
     if (publicOfferSyncedRef.current === signature) return;
     publicOfferSyncedRef.current = signature;
@@ -550,6 +667,7 @@ export function useWorkspace() {
         pixMonthlyPriceCents: mercadoPagoConfig.monthlyPriceCents || 3000,
         pixMonthlyDays: mercadoPagoConfig.monthlyDays || 30,
         pixApiBaseUrl: defaultPixApiBase.slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX),
+        firstAccessBackdropUrl: branding.firstAccessBackdropUrl ?? '',
       }),
     ).catch(() => {
       // Non-fatal background sync
@@ -609,6 +727,10 @@ export function useWorkspace() {
       if (!isValidBackdropUrl(backdropUrl)) {
         throw new Error('A imagem de fundo deve ser um preset ou URL http(s):// válida.');
       }
+      const firstAccessBackdropUrl = (draft.firstAccessBackdropUrl ?? '').trim();
+      if (!isValidBackdropUrl(firstAccessBackdropUrl)) {
+        throw new Error('A imagem da tela inicial deve ser uma URL http(s):// válida ou o tema padrão.');
+      }
 
       const path = `workspaces/${uid}`;
       const ref = doc(db, 'workspaces', uid);
@@ -619,6 +741,7 @@ export function useWorkspace() {
           tagline: draft.tagline.trim().slice(0, SCHEMA_LIMITS.TAGLINE_MAX),
           logoUrl,
           backdropUrl,
+          firstAccessBackdropUrl,
           accentColor: draft.accentColor,
           supportContact: draft.supportContact.trim().slice(0, SCHEMA_LIMITS.SUPPORT_CONTACT_MAX),
           disclaimerText: draft.disclaimerText.trim().slice(0, SCHEMA_LIMITS.DISCLAIMER_MAX),
@@ -663,6 +786,10 @@ export function useWorkspace() {
             ),
           );
         }
+        batch.set(
+          doc(db, 'publicPixOffers', uid),
+          buildPublicPixOfferPayload(uid, mergedBranding),
+        );
 
         await batch.commit();
 
@@ -673,6 +800,7 @@ export function useWorkspace() {
           tagline: payload.tagline,
           logoUrl: payload.logoUrl,
           backdropUrl: payload.backdropUrl,
+          firstAccessBackdropUrl: payload.firstAccessBackdropUrl,
           accentColor: payload.accentColor,
           supportContact: payload.supportContact,
           disclaimerText: payload.disclaimerText,
@@ -1062,6 +1190,8 @@ export function useWorkspace() {
       const server = servers.find((s) => s.id === draft.serverId);
       const serverId = server ? server.id : '';
       const serverDnsSnapshot = server ? server.dnsUrl : '';
+      const rawBranchId = (draft.branchId ?? '').trim();
+      const branchId = branches.some((b) => b.id === rawBranchId) ? rawBranchId : '';
 
       const id = generateDocId('dev');
       const path = `workspaces/${uid}/devices/${id}`;
@@ -1075,6 +1205,7 @@ export function useWorkspace() {
           deviceKey,
           serverId,
           serverDnsSnapshot,
+          branchId,
           playlistUrl,
           status: draft.status,
           expiresAt: draft.expiresAt,
@@ -1098,7 +1229,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [uid, servers, effectiveBranding],
+    [uid, servers, branches, effectiveBranding],
   );
 
   const updateDevice = useCallback(
@@ -1125,6 +1256,8 @@ export function useWorkspace() {
       const server = servers.find((s) => s.id === draft.serverId);
       const serverId = server ? server.id : '';
       const serverDnsSnapshot = server ? server.dnsUrl : '';
+      const rawBranchId = (draft.branchId ?? '').trim();
+      const branchId = branches.some((b) => b.id === rawBranchId) ? rawBranchId : '';
       const previous = devices.find((d) => d.id === deviceId);
 
       const path = `workspaces/${uid}/devices/${deviceId}`;
@@ -1137,6 +1270,7 @@ export function useWorkspace() {
           deviceKey,
           serverId,
           serverDnsSnapshot,
+          branchId,
           playlistUrl,
           status: draft.status,
           expiresAt: draft.expiresAt,
@@ -1165,7 +1299,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid, servers, devices, effectiveBranding],
+    [uid, servers, branches, devices, effectiveBranding],
   );
 
   const renewDevice = useCallback(
@@ -1858,6 +1992,206 @@ export function useWorkspace() {
     effectiveBranding,
   ]);
 
+  const createBranch = useCallback(
+    async (draft: BranchDraft) => {
+      if (!uid) throw new Error('Faça login para cadastrar filiais.');
+      const name = draft.name.trim().slice(0, SCHEMA_LIMITS.BRANCH_NAME_MAX);
+      if (!name) throw new Error('Informe o nome da filial.');
+      const code = draft.code
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, SCHEMA_LIMITS.BRANCH_CODE_MAX);
+      if (!code) throw new Error('Informe um código curto para a filial (ex.: SP-01).');
+      const maxDevices = Math.max(0, Math.min(100000, Math.trunc(Number(draft.maxDevices) || 0)));
+      const id = generateDocId('br');
+      const path = `workspaces/${uid}/branches/${id}`;
+      try {
+        await setDoc(doc(db, 'workspaces', uid, 'branches', id), {
+          ownerId: uid,
+          name,
+          code,
+          managerName: draft.managerName.trim().slice(0, SCHEMA_LIMITS.MANAGER_NAME_MAX),
+          city: draft.city.trim().slice(0, SCHEMA_LIMITS.CITY_MAX),
+          state: draft.state.trim().slice(0, SCHEMA_LIMITS.STATE_MAX),
+          status: draft.status === 'paused' ? 'paused' : 'active',
+          maxDevices,
+          notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    },
+    [uid],
+  );
+
+  const updateBranch = useCallback(
+    async (branchId: string, draft: BranchDraft) => {
+      if (!uid) throw new Error('Faça login para editar filiais.');
+      const name = draft.name.trim().slice(0, SCHEMA_LIMITS.BRANCH_NAME_MAX);
+      if (!name) throw new Error('Informe o nome da filial.');
+      const code = draft.code
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, SCHEMA_LIMITS.BRANCH_CODE_MAX);
+      if (!code) throw new Error('Informe um código curto válido.');
+      const maxDevices = Math.max(0, Math.min(100000, Math.trunc(Number(draft.maxDevices) || 0)));
+      const path = `workspaces/${uid}/branches/${branchId}`;
+      try {
+        await updateDoc(doc(db, 'workspaces', uid, 'branches', branchId), {
+          name,
+          code,
+          managerName: draft.managerName.trim().slice(0, SCHEMA_LIMITS.MANAGER_NAME_MAX),
+          city: draft.city.trim().slice(0, SCHEMA_LIMITS.CITY_MAX),
+          state: draft.state.trim().slice(0, SCHEMA_LIMITS.STATE_MAX),
+          status: draft.status === 'paused' ? 'paused' : 'active',
+          maxDevices,
+          notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid],
+  );
+
+  const deleteBranch = useCallback(
+    async (branchId: string) => {
+      if (!uid) throw new Error('Faça login para excluir filiais.');
+      const path = `workspaces/${uid}/branches/${branchId}`;
+      try {
+        const batch = writeBatch(db);
+        for (const device of devices.filter((d) => d.branchId === branchId)) {
+          batch.update(doc(db, 'workspaces', uid, 'devices', device.id), {
+            branchId: '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        batch.delete(doc(db, 'workspaces', uid, 'branches', branchId));
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid, devices],
+  );
+
+  const commitPolicyWithRules = useCallback(
+    (batch: ReturnType<typeof writeBatch>, nextRules: IpRuleRecord[]) => {
+      if (!uid) return;
+      const policy = compilePublicSecurityPolicy(uid, nextRules);
+      batch.set(doc(db, 'publicSecurityPolicies', uid), {
+        ...policy,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [uid],
+  );
+
+  const createIpRule = useCallback(
+    async (draft: IpRuleDraft) => {
+      if (!uid) throw new Error('Faça login para criar regras de bloqueio.');
+      const label = draft.label.trim().slice(0, SCHEMA_LIMITS.IP_RULE_LABEL_MAX);
+      if (!label) throw new Error('Informe um nome para a regra.');
+      const value = normalizeIpRuleValue(draft.type, draft.value);
+      if (!isValidIpRuleValue(draft.type, value)) {
+        throw new Error(
+          draft.type === 'ip'
+            ? 'IP inválido. Use IPv4 (ex.: 177.25.10.2) ou IPv6.'
+            : draft.type === 'cidr'
+              ? 'Faixa CIDR inválida (ex.: 177.25.0.0/16).'
+              : draft.type === 'country'
+                ? 'Informe o código ISO de 2 letras do país (ex.: BR, US, PT).'
+                : 'Informe uma região/estado válida (ex.: SP, RJ, Bahia).',
+        );
+      }
+      const id = generateDocId('rule');
+      const path = `workspaces/${uid}/ipRules/${id}`;
+      const newRule: IpRuleRecord = {
+        id,
+        ownerId: uid,
+        label,
+        type: draft.type,
+        value,
+        action: draft.action === 'allow' ? 'allow' : 'block',
+        enabled: Boolean(draft.enabled),
+        notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+      };
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'workspaces', uid, 'ipRules', id), {
+          ...newRule,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        commitPolicyWithRules(batch, [...ipRules, newRule]);
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    },
+    [uid, ipRules, commitPolicyWithRules],
+  );
+
+  const toggleIpRule = useCallback(
+    async (rule: IpRuleRecord) => {
+      if (!uid) throw new Error('Faça login para atualizar regras.');
+      const path = `workspaces/${uid}/ipRules/${rule.id}`;
+      const nextEnabled = !rule.enabled;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'workspaces', uid, 'ipRules', rule.id), {
+          enabled: nextEnabled,
+          updatedAt: serverTimestamp(),
+        });
+        commitPolicyWithRules(
+          batch,
+          ipRules.map((r) => (r.id === rule.id ? { ...r, enabled: nextEnabled } : r)),
+        );
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, ipRules, commitPolicyWithRules],
+  );
+
+  const deleteIpRule = useCallback(
+    async (ruleId: string) => {
+      if (!uid) throw new Error('Faça login para excluir regras.');
+      const path = `workspaces/${uid}/ipRules/${ruleId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'workspaces', uid, 'ipRules', ruleId));
+        commitPolicyWithRules(
+          batch,
+          ipRules.filter((r) => r.id !== ruleId),
+        );
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid, ipRules, commitPolicyWithRules],
+  );
+
+  const deleteAccessLog = useCallback(
+    async (logId: string) => {
+      if (!uid) throw new Error('Faça login para remover registros de acesso.');
+      const path = `deviceAccessLogs/${logId}`;
+      try {
+        await deleteDoc(doc(db, 'deviceAccessLogs', logId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid],
+  );
+
   return {
     authReady,
     user,
@@ -1867,6 +2201,9 @@ export function useWorkspace() {
     servers,
     devices,
     playlists,
+    branches,
+    ipRules,
+    accessLogs,
     mercadoPagoConfig: effectiveMercadoPago,
     pixPayments,
     presenceMap,
@@ -1891,5 +2228,12 @@ export function useWorkspace() {
     createPlaylist,
     updatePlaylist,
     deletePlaylist,
+    createBranch,
+    updateBranch,
+    deleteBranch,
+    createIpRule,
+    toggleIpRule,
+    deleteIpRule,
+    deleteAccessLog,
   };
 }

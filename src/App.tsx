@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   BellRing,
+  Building2,
   Check,
   Copy,
   DownloadCloud,
@@ -15,16 +16,19 @@ import {
   RefreshCw,
   Server,
   ShieldAlert,
+  ShieldBan,
   Tv,
   X,
 } from 'lucide-react';
 import {
   ACCENT_PRESETS,
   DEFAULT_BRANDING,
+  DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
   type DeviceConfigRecord,
   type NavSection,
   type WorkspaceBranding,
 } from './types';
+import futuristicBackdropAsset from './assets/images/futuristic_player_backdrop_1798118430180.jpg';
 import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
 import {
   getOrCreateDeviceIdentity,
@@ -32,6 +36,14 @@ import {
   type DeviceIdentity,
 } from './lib/deviceIdentity';
 import { fetchDeviceConfigByIdentity, sendDevicePresenceHeartbeat } from './lib/deviceSync';
+import {
+  evaluateAccessPolicy,
+  fetchClientGeoInfo,
+  fetchPublicOfferFromFirestore,
+  fetchPublicSecurityPolicy,
+  recordMacAccessLog,
+  type ClientGeoInfo,
+} from './lib/ipSecurity';
 import {
   fetchClientPixOffer,
   formatCurrencyBrl,
@@ -58,6 +70,8 @@ import { PlaylistsView } from './components/PlaylistsView';
 import { BrandingView } from './components/BrandingView';
 import { AppUpdatesView } from './components/AppUpdatesView';
 import { PixPaymentsView } from './components/PixPaymentsView';
+import { BranchesView } from './components/BranchesView';
+import { SecurityAccessView } from './components/SecurityAccessView';
 import { ClientPixModal } from './components/ClientPixModal';
 
 const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
@@ -66,9 +80,11 @@ const IS_ADMIN_ONLY_APP = import.meta.env.VITE_APP_MODE === 'admin';
 const ALL_NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay }[] = [
   { key: 'overview', label: 'Visão geral', icon: LayoutDashboard },
   { key: 'devices', label: 'Dispositivos', icon: Tv },
+  { key: 'branches', label: 'Filiais', icon: Building2 },
   { key: 'pix', label: 'PIX Automático', icon: QrCode },
   { key: 'servers', label: 'Servidores / DNS', icon: Server },
   { key: 'playlists', label: 'Playlists', icon: ListMusic },
+  { key: 'security', label: 'Segurança e Acessos', icon: ShieldBan },
   { key: 'branding', label: 'Marca', icon: Palette },
   { key: 'updates', label: 'Atualização do App', icon: ArrowUpCircle },
   { key: 'player', label: 'Prévia do player', icon: MonitorPlay },
@@ -97,6 +113,9 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   const [pixApprovedExpiry, setPixApprovedExpiry] = useState('');
   const [firstAccessOffer, setFirstAccessOffer] = useState<ClientPixOfferResponse | null>(null);
   const [firstAccessPaid, setFirstAccessPaid] = useState(false);
+  const [clientGeo, setClientGeo] = useState<ClientGeoInfo | null>(null);
+  const [accessBlockedReason, setAccessBlockedReason] = useState('');
+  const [firstAccessBackdropFailed, setFirstAccessBackdropFailed] = useState(false);
   const nativeUpdaterAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
 
   useEffect(() => {
@@ -122,6 +141,8 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
         tagline: syncedConfig.tagline,
         logoUrl: syncedConfig.logoUrl,
         backdropUrl: syncedConfig.backdropUrl,
+        firstAccessBackdropUrl:
+          syncedConfig.firstAccessBackdropUrl ?? DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
         accentColor: syncedConfig.accentColor,
         supportContact: syncedConfig.supportContact,
         disclaimerText: syncedConfig.disclaimerText,
@@ -175,27 +196,107 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
       : syncedConfig?.expiresAt ?? '';
   const isSuspended = syncedConfig?.status === 'suspended';
   const isExpired = syncedConfig ? daysUntilIso(effectiveExpiresAt) < 0 : false;
-  const isActiveAndUnlocked = Boolean(syncedConfig && !isSuspended && !isExpired);
-  const canSelfRenewPix = Boolean(syncedConfig && syncedConfig.pixEnabled && !isSuspended);
+  const isRegionOrIpBlocked = Boolean(accessBlockedReason);
+  const isActiveAndUnlocked = Boolean(
+    syncedConfig && !isSuspended && !isExpired && !isRegionOrIpBlocked,
+  );
+  const canSelfRenewPix = Boolean(
+    syncedConfig && syncedConfig.pixEnabled && !isSuspended && !isRegionOrIpBlocked,
+  );
   const canFirstAccessPix = Boolean(
     !syncedConfig &&
       syncState === 'unlinked' &&
+      !isRegionOrIpBlocked &&
       firstAccessOffer?.enabled &&
       firstAccessOffer?.ready,
   );
 
-  // Check if reseller enabled first-access self-service PIX when device is unlinked
+  // Check if reseller enabled first-access self-service PIX and custom futuristic backdrop
   useEffect(() => {
     if (syncedConfig || syncState !== 'unlinked') return;
     let active = true;
     const ownerHint = String(import.meta.env.VITE_OWNER_ID ?? '').trim();
-    void fetchClientPixOffer('', ownerHint).then((offer) => {
-      if (active && offer) setFirstAccessOffer(offer);
-    });
+    void (async () => {
+      const apiOffer = await fetchClientPixOffer('', ownerHint);
+      if (apiOffer) {
+        if (active) setFirstAccessOffer(apiOffer);
+        return;
+      }
+      if (!ownerHint) return;
+      const fsOffer = await fetchPublicOfferFromFirestore(ownerHint);
+      if (active && fsOffer) {
+        setFirstAccessOffer({
+          enabled: fsOffer.pixEnabled,
+          ready: false,
+          ownerId: fsOffer.ownerId,
+          appName: fsOffer.appName,
+          planTitle: fsOffer.pixPlanTitle,
+          monthlyPriceCents: fsOffer.pixMonthlyPriceCents,
+          monthlyDays: fsOffer.pixMonthlyDays,
+          firstAccessBackdropUrl: fsOffer.firstAccessBackdropUrl,
+        });
+      }
+    })();
     return () => {
       active = false;
     };
   }, [syncedConfig, syncState]);
+
+  const resolvedPolicyOwnerId =
+    syncedConfig?.ownerId ||
+    firstAccessOffer?.ownerId ||
+    String(import.meta.env.VITE_OWNER_ID ?? '').trim();
+
+  // Check IP / region blocking policy and register every MAC access in Firestore
+  useEffect(() => {
+    let active = true;
+    const mac = deviceIdentity.macAddress?.trim();
+    if (!mac) return;
+    void (async () => {
+      const geo = await fetchClientGeoInfo();
+      if (!active) return;
+      setClientGeo(geo);
+
+      if (!resolvedPolicyOwnerId) return;
+      const policy = await fetchPublicSecurityPolicy(resolvedPolicyOwnerId);
+      if (!active) return;
+      const evaluation = evaluateAccessPolicy(geo, policy);
+      setAccessBlockedReason(evaluation.blocked ? evaluation.reason : '');
+
+      void recordMacAccessLog({
+        ownerId: resolvedPolicyOwnerId,
+        macAddress: mac,
+        deviceKey: deviceIdentity.deviceKey,
+        geo,
+        evaluation,
+        appVersion: installedApp.versionName,
+        platform: nativeUpdaterAvailable ? 'android' : 'web',
+      });
+    })();
+    return () => {
+      active = false;
+    };
+  }, [
+    deviceIdentity.macAddress,
+    deviceIdentity.deviceKey,
+    resolvedPolicyOwnerId,
+    installedApp.versionName,
+    nativeUpdaterAvailable,
+  ]);
+
+  const rawFirstAccessBackdrop = (
+    syncedConfig?.firstAccessBackdropUrl ||
+    firstAccessOffer?.firstAccessBackdropUrl ||
+    ''
+  ).trim();
+  const resolvedFirstAccessBackdrop =
+    rawFirstAccessBackdrop && rawFirstAccessBackdrop !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
+      ? rawFirstAccessBackdrop
+      : futuristicBackdropAsset;
+
+  useEffect(() => {
+    setFirstAccessBackdropFailed(false);
+  }, [resolvedFirstAccessBackdrop]);
 
   useEffect(() => {
     void syncWithPanel();
@@ -399,166 +500,242 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     </div>
   ) : null;
 
-  // Activation / Lock screen (landscape, ONLY MAC + Key until liberated in the panel)
+  // Futuristic First-Access / Activation / Lock screen (landscape, admin-updatable backdrop)
   if (!isActiveAndUnlocked) {
-    const title = isSuspended
-      ? 'Dispositivo suspenso'
-      : isExpired && syncedConfig
-        ? 'Licença expirada'
-        : firstAccessPaid
-          ? 'Pagamento confirmado!'
-          : 'Aguardando liberação';
+    const title = isRegionOrIpBlocked
+      ? 'Acesso bloqueado na sua rede'
+      : isSuspended
+        ? 'Dispositivo suspenso'
+        : isExpired && syncedConfig
+          ? 'Licença expirada'
+          : firstAccessPaid
+            ? 'Pagamento confirmado'
+            : 'Ativação do dispositivo';
 
-    const subtitle = isSuspended
-      ? 'Este aparelho foi bloqueado pelo administrador no painel web.'
-      : isExpired && syncedConfig
-        ? `O acesso venceu em ${formatIsoPtBr(syncedConfig.expiresAt)}.`
-        : firstAccessPaid
-          ? 'Seu MAC e Chave foram enviados automaticamente para a área de liberados. Abrindo acesso em instantes...'
-          : syncState === 'error' && syncError
-            ? syncError
-            : canFirstAccessPix && firstAccessOffer?.monthlyPriceCents
-              ? `Ative agora mesmo pagando ${formatCurrencyBrl(firstAccessOffer.monthlyPriceCents)} no PIX (${firstAccessOffer.monthlyDays ?? 30} dias) ou informe o MAC e a Chave ao suporte.`
-              : 'Informe o MAC e a Chave abaixo ao administrador para liberar o acesso.';
+    const subtitle = isRegionOrIpBlocked
+      ? `${accessBlockedReason}. Caso ache que seja um engano, envie o MAC e o IP abaixo ao suporte.`
+      : isSuspended
+        ? 'Este aparelho foi bloqueado pelo administrador no painel web.'
+        : isExpired && syncedConfig
+          ? `O acesso venceu em ${formatIsoPtBr(syncedConfig.expiresAt)}.`
+          : firstAccessPaid
+            ? 'Seu MAC e Chave foram enviados automaticamente para a área de liberados. Abrindo acesso em instantes...'
+            : syncState === 'error' && syncError
+              ? syncError
+              : canFirstAccessPix && firstAccessOffer?.monthlyPriceCents
+                ? `Ative automaticamente pagando ${formatCurrencyBrl(firstAccessOffer.monthlyPriceCents)} no PIX (${firstAccessOffer.monthlyDays ?? 30} dias) ou informe os códigos ao suporte.`
+                : 'Informe o endereço MAC e a Chave abaixo ao administrador para liberar este dispositivo.';
+
+    const geoLabel = [clientGeo?.city, clientGeo?.region, clientGeo?.countryCode]
+      .filter((v): v is string => Boolean(v && v.trim()))
+      .join(' · ');
+    const displayAppName = syncedConfig?.appName || firstAccessOffer?.appName || branding.appName;
+    const displaySupport = syncedConfig?.supportContact || '';
+    const isDangerState = isRegionOrIpBlocked || isSuspended || isExpired;
 
     return (
-      <div
-        className="min-h-[100dvh] w-full bg-[#07090D] text-slate-100 flex items-center justify-center p-4 sm:p-6 md:p-8 pt-safe pb-safe px-safe"
-        style={{
-          background: `radial-gradient(circle at 20% 20%, ${accent.soft}, transparent 52%), radial-gradient(circle at 80% 80%, rgba(30,41,59,0.4), transparent 52%), #07090D`,
-        }}
-      >
-        <div className="w-full max-w-4xl bg-[#121620]/95 border border-[#232A3B] rounded-2xl p-5 sm:p-6 md:p-8 flex flex-col sm:flex-row items-stretch sm:items-center gap-5 sm:gap-6 lg:gap-10">
-          <div className="flex-1 min-w-0 text-center sm:text-left space-y-2.5 sm:space-y-3">
-            <div className="inline-flex items-center justify-center sm:justify-start gap-2.5 sm:gap-3">
-              <BrandLogo
-                logoUrl={branding.logoUrl}
-                appName={branding.appName}
-                accentPrimary={accent.primary}
-                size="md"
-              />
-              <span className="font-display text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-white truncate">
-                {branding.appName}
-              </span>
-            </div>
+      <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#04070D] text-slate-100 flex items-center justify-center p-4 sm:p-6 md:p-8 pt-safe pb-safe px-safe">
+        {!firstAccessBackdropFailed && (
+          <img
+            src={resolvedFirstAccessBackdrop}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            onError={() => setFirstAccessBackdropFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover object-center opacity-75 pointer-events-none select-none"
+          />
+        )}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background: `linear-gradient(180deg, rgba(4,7,13,0.68) 0%, rgba(4,7,13,0.58) 45%, rgba(4,7,13,0.92) 100%), radial-gradient(circle at 18% 18%, ${accent.soft}, transparent 50%), radial-gradient(circle at 82% 82%, rgba(56,189,248,0.14), transparent 52%)`,
+          }}
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 pointer-events-none opacity-[0.06]"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, rgba(148,163,184,0.45) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.45) 1px, transparent 1px)',
+            backgroundSize: '48px 48px',
+          }}
+        />
 
-            <div className="flex items-center justify-center sm:justify-start gap-2 pt-0.5">
-              {(isSuspended || isExpired) && (
-                <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
-              )}
-              <h1 className="font-display text-base sm:text-lg lg:text-xl font-semibold text-white">
-                {title}
-              </h1>
-            </div>
+        <div className="relative z-10 w-full max-w-4xl">
+          <div className="relative bg-[#080D18]/80 backdrop-blur-xl border border-sky-400/20 rounded-2xl p-5 sm:p-7 md:p-9 shadow-[0_24px_80px_rgba(0,0,0,0.65)]">
+            <span
+              aria-hidden="true"
+              className="hidden sm:block absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-sky-400/60 rounded-tl-2xl pointer-events-none"
+            />
+            <span
+              aria-hidden="true"
+              className="hidden sm:block absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-sky-400/60 rounded-tr-2xl pointer-events-none"
+            />
+            <span
+              aria-hidden="true"
+              className="hidden sm:block absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-sky-400/60 rounded-bl-2xl pointer-events-none"
+            />
+            <span
+              aria-hidden="true"
+              className="hidden sm:block absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-sky-400/60 rounded-br-2xl pointer-events-none"
+            />
 
-            <p
-              className={`text-xs sm:text-sm leading-relaxed ${
-                syncState === 'error' || isSuspended || isExpired
-                  ? 'text-rose-300'
-                  : 'text-slate-400'
-              }`}
-            >
-              {subtitle}
-            </p>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-6 lg:gap-10">
+              <div className="flex-1 min-w-0 text-center sm:text-left space-y-3">
+                <div className="inline-flex items-center justify-center sm:justify-start gap-3">
+                  <BrandLogo
+                    logoUrl={branding.logoUrl}
+                    appName={displayAppName}
+                    accentPrimary={accent.primary}
+                    size="md"
+                  />
+                  <span className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white truncate">
+                    {displayAppName}
+                  </span>
+                </div>
 
-            {deviceIdentity.isPersistent && (
-              <p className="text-xs text-cyan-300/90 pt-0.5">
-                Identidade única permanente vinculada a este dispositivo.
-              </p>
-            )}
-
-            {syncedConfig?.supportContact && (
-              <p className="text-xs text-slate-300 pt-0.5 break-words">
-                Suporte: {syncedConfig.supportContact}
-              </p>
-            )}
-          </div>
-
-          <div className="w-full sm:w-[290px] md:w-[340px] lg:w-[380px] shrink-0 space-y-2.5 sm:space-y-3">
-            <div className="bg-[#0B0E14] border border-[#232A3B] rounded-xl px-3.5 sm:px-4 py-2.5 sm:py-3.5 flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <p className="text-[11px] text-slate-400 tracking-wide">MAC</p>
-                <p className="font-mono text-base sm:text-lg lg:text-xl font-bold text-white tabular-nums tracking-wide mt-0.5 break-all">
-                  {deviceIdentity.macAddress}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCopy(deviceIdentity.macAddress, 'mac')}
-                aria-label="Copiar MAC"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer shrink-0"
-              >
-                {copiedField === 'mac' ? (
-                  <Check className="w-4 h-4 text-emerald-400" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-              </button>
-            </div>
-
-            <div className="bg-[#0B0E14] border border-[#232A3B] rounded-xl px-3.5 sm:px-4 py-2.5 sm:py-3.5 flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <p className="text-[11px] text-slate-400 tracking-wide">Chave</p>
-                <p
-                  className="font-mono text-base sm:text-lg lg:text-xl font-bold tabular-nums tracking-wide mt-0.5 break-all"
-                  style={{ color: accent.text }}
-                >
-                  {deviceIdentity.deviceKey}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCopy(deviceIdentity.deviceKey, 'key')}
-                aria-label="Copiar Chave"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer shrink-0"
-              >
-                {copiedField === 'key' ? (
-                  <Check className="w-4 h-4 text-emerald-400" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2 pt-0.5">
-              {(canSelfRenewPix || canFirstAccessPix) && (
-                <button
-                  type="button"
-                  onClick={() => setSelfPixOpen(true)}
-                  className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer whitespace-nowrap"
-                >
-                  <QrCode className="w-4 h-4 shrink-0" />
-                  {canFirstAccessPix ? 'Liberar com PIX agora' : 'Renovar com PIX agora'}
-                </button>
-              )}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void syncWithPanel(true)}
-                  disabled={syncState === 'syncing'}
-                  className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                  style={{ backgroundColor: accent.primary }}
-                >
-                  <RefreshCw className={`w-4 h-4 shrink-0 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-                  {syncState === 'syncing' ? 'Verificando...' : 'Verificar liberação'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleCopy(
-                      `MAC: ${deviceIdentity.macAddress}\nChave: ${deviceIdentity.deviceKey}`,
-                      'both',
-                    )
-                  }
-                  aria-label="Copiar MAC e Chave"
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-200 bg-[#0B0E14] border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer shrink-0"
-                >
-                  {copiedField === 'both' ? (
-                    <Check className="w-4 h-4 text-emerald-400" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
+                <div className="flex items-center justify-center sm:justify-start gap-2 pt-1">
+                  {isDangerState && (
+                    <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
                   )}
-                </button>
+                  <h1 className="font-display text-lg sm:text-xl lg:text-2xl font-semibold tracking-tight text-white">
+                    {title}
+                  </h1>
+                </div>
+
+                <p
+                  className={`text-xs sm:text-sm leading-relaxed max-w-md mx-auto sm:mx-0 ${
+                    syncState === 'error' || isDangerState
+                      ? 'text-rose-300'
+                      : 'text-slate-300/90'
+                  }`}
+                >
+                  {subtitle}
+                </p>
+
+                <div className="pt-2 border-t border-white/10 space-y-1 text-xs text-slate-400">
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 tabular-nums">
+                    <span className="font-mono text-slate-300">v{installedApp.versionName}</span>
+                    {clientGeo?.ip && clientGeo.ip !== 'desconhecido' && (
+                      <>
+                        <span className="text-slate-600" aria-hidden="true">·</span>
+                        <span className="font-mono text-slate-300">IP {clientGeo.ip}</span>
+                      </>
+                    )}
+                    {geoLabel && (
+                      <>
+                        <span className="text-slate-600" aria-hidden="true">·</span>
+                        <span>{geoLabel}</span>
+                      </>
+                    )}
+                  </div>
+                  {deviceIdentity.isPersistent && (
+                    <p className="text-[11px] text-sky-300/85">
+                      Identidade única permanente vinculada a este dispositivo
+                    </p>
+                  )}
+                  {displaySupport && (
+                    <p className="text-[11px] text-slate-300 break-words">
+                      Suporte: {displaySupport}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="w-full sm:w-[300px] md:w-[340px] lg:w-[380px] shrink-0 space-y-3">
+                <div className="bg-[#050912]/85 border border-sky-400/20 rounded-xl px-4 py-3 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-sky-300/80 uppercase tracking-wider">
+                      Endereço MAC
+                    </p>
+                    <p className="font-mono text-lg sm:text-xl font-bold text-white tabular-nums tracking-wider mt-0.5 break-all">
+                      {deviceIdentity.macAddress}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(deviceIdentity.macAddress, 'mac')}
+                    aria-label="Copiar MAC"
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer shrink-0 transition-colors"
+                  >
+                    {copiedField === 'mac' ? (
+                      <Check className="w-4 h-4 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="bg-[#050912]/85 border border-sky-400/20 rounded-xl px-4 py-3 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-sky-300/80 uppercase tracking-wider">
+                      Chave do dispositivo
+                    </p>
+                    <p
+                      className="font-mono text-lg sm:text-xl font-bold tabular-nums tracking-wider mt-0.5 break-all"
+                      style={{ color: accent.text }}
+                    >
+                      {deviceIdentity.deviceKey}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(deviceIdentity.deviceKey, 'key')}
+                    aria-label="Copiar Chave"
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white rounded-lg cursor-pointer shrink-0 transition-colors"
+                  >
+                    {copiedField === 'key' ? (
+                      <Check className="w-4 h-4 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex flex-col gap-2 pt-1">
+                  {(canSelfRenewPix || canFirstAccessPix) && (
+                    <button
+                      type="button"
+                      onClick={() => setSelfPixOpen(true)}
+                      className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-xl cursor-pointer whitespace-nowrap transition-colors"
+                    >
+                      <QrCode className="w-4 h-4 shrink-0" />
+                      {canFirstAccessPix ? 'Liberar com PIX agora' : 'Renovar com PIX agora'}
+                    </button>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void syncWithPanel(true)}
+                      disabled={syncState === 'syncing'}
+                      className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white rounded-xl disabled:opacity-60 cursor-pointer whitespace-nowrap transition-opacity"
+                      style={{ backgroundColor: accent.primary }}
+                    >
+                      <RefreshCw
+                        className={`w-4 h-4 shrink-0 ${syncState === 'syncing' ? 'animate-spin' : ''}`}
+                      />
+                      {syncState === 'syncing' ? 'Verificando...' : 'Verificar liberação'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(
+                          `MAC: ${deviceIdentity.macAddress}\nChave: ${deviceIdentity.deviceKey}`,
+                          'both',
+                        )
+                      }
+                      aria-label="Copiar MAC e Chave"
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-200 bg-[#050912]/85 border border-sky-400/20 hover:border-sky-400/50 rounded-xl cursor-pointer shrink-0 transition-colors"
+                    >
+                      {copiedField === 'both' ? (
+                        <Check className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1069,6 +1246,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               branding={workspace.branding}
               devices={workspace.devices}
               servers={workspace.servers}
+              branches={workspace.branches}
               presenceMap={workspace.presenceMap}
               loadingPresence={workspace.loadingPresence}
               onRefreshPresence={workspace.refreshPresence}
@@ -1078,6 +1256,17 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               onToggleStatus={workspace.toggleDeviceStatus}
               onDelete={workspace.deleteDevice}
               onOpenPix={handleOpenPixForDevice}
+            />
+          )}
+
+          {section === 'branches' && (
+            <BranchesView
+              branding={workspace.branding}
+              branches={workspace.branches}
+              devices={workspace.devices}
+              onCreate={workspace.createBranch}
+              onUpdate={workspace.updateBranch}
+              onDelete={workspace.deleteBranch}
             />
           )}
 
@@ -1117,6 +1306,18 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               onUpdate={workspace.updatePlaylist}
               onDelete={workspace.deletePlaylist}
               onOpenInPlayer={handleOpenPlaylistInPlayer}
+            />
+          )}
+
+          {section === 'security' && (
+            <SecurityAccessView
+              branding={workspace.branding}
+              ipRules={workspace.ipRules}
+              accessLogs={workspace.accessLogs}
+              onCreateRule={workspace.createIpRule}
+              onToggleRule={workspace.toggleIpRule}
+              onDeleteRule={workspace.deleteIpRule}
+              onDeleteLog={workspace.deleteAccessLog}
             />
           )}
 

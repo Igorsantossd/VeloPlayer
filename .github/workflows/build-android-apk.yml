@@ -32,6 +32,8 @@ jobs:
         env:
           VITE_APP_MODE: "player"
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || 'https://ais-pre-2w5is5refvtltq3tou34ae-862320711934.us-east1.run.app' }}
+          VITE_APP_VERSION_CODE: ${{ github.run_number }}
+          VITE_APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: npm run build:player
 
       - name: Setup Java 21
@@ -60,7 +62,25 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: android-debug-keystore-${{ github.repository }}
+          key: android-debug-keystore-v2-${{ github.repository }}
+          restore-keys: |
+            android-debug-keystore-
+
+      - name: Ensure deterministic signing keystore fallback
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Valid from:" || true
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -250,7 +270,8 @@ jobs:
               );
             }
             const runNumber = Math.max(1, parseInt(process.env.GITHUB_RUN_NUMBER || "1", 10) || 1);
-            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${runNumber}`);
+            const versionCode = 10000 + runNumber;
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
             gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "1.0.${runNumber}"`);
             fs.writeFileSync(appGradleFile, gradle, "utf8");
 
@@ -290,15 +311,25 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+          SET_COUNT=0
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] && SET_COUNT=$((SET_COUNT+1))
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
+          [ -n "$ANDROID_KEY_ALIAS" ] && SET_COUNT=$((SET_COUNT+1))
+          [ -n "$ANDROID_KEY_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
+          if [ "$SET_COUNT" -eq 4 ]; then
             KS_FILE="$RUNNER_TEMP/veloplayer-release.keystore"
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
             echo "VELOPLAYER_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
             echo "signed_release=true" >> "$GITHUB_OUTPUT"
             echo "Release signing configured from GitHub Secrets."
+            keytool -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | grep -E "SHA256:|Valid from:" || true
+          elif [ "$SET_COUNT" -gt 0 ]; then
+            echo "ERRO: Apenas $SET_COUNT de 4 secrets de assinatura foram definidos (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            echo "Configure todos os 4 para evitar conflito de pacote em atualizacoes."
+            exit 1
           else
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
-            echo "No release keystore secrets set — building debug APK fallback."
+            echo "No release keystore secrets set — using persistent cached debug keystore."
           fi
 
       - name: Build Android APK
@@ -366,6 +397,8 @@ jobs:
         env:
           VITE_APP_MODE: "admin"
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || 'https://ais-pre-2w5is5refvtltq3tou34ae-862320711934.us-east1.run.app' }}
+          VITE_APP_VERSION_CODE: ${{ github.run_number }}
+          VITE_APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: npm run build:admin
 
       - name: Setup Java 21
@@ -394,7 +427,25 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: android-vpadmin-debug-keystore-${{ github.repository }}
+          key: android-vpadmin-debug-keystore-v2-${{ github.repository }}
+          restore-keys: |
+            android-vpadmin-debug-keystore-
+
+      - name: Ensure deterministic signing keystore fallback
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Valid from:" || true
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -550,7 +601,8 @@ jobs:
               );
             }
             const runNumber = Math.max(1, parseInt(process.env.GITHUB_RUN_NUMBER || "1", 10) || 1);
-            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${runNumber}`);
+            const versionCode = 10000 + runNumber;
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
             gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "1.0.${runNumber}"`);
             fs.writeFileSync(appGradleFile, gradle, "utf8");
 
@@ -590,15 +642,25 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+          SET_COUNT=0
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] && SET_COUNT=$((SET_COUNT+1))
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
+          [ -n "$ANDROID_KEY_ALIAS" ] && SET_COUNT=$((SET_COUNT+1))
+          [ -n "$ANDROID_KEY_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
+          if [ "$SET_COUNT" -eq 4 ]; then
             KS_FILE="$RUNNER_TEMP/vp-admin-release.keystore"
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
             echo "ADMIN_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
             echo "signed_release=true" >> "$GITHUB_OUTPUT"
             echo "Release signing configured from GitHub Secrets."
+            keytool -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | grep -E "SHA256:|Valid from:" || true
+          elif [ "$SET_COUNT" -gt 0 ]; then
+            echo "ERRO: Apenas $SET_COUNT de 4 secrets de assinatura foram definidos (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            echo "Configure todos os 4 para evitar conflito de pacote em atualizacoes."
+            exit 1
           else
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
-            echo "No release keystore secrets set — building debug APK fallback."
+            echo "No release keystore secrets set — using persistent cached debug keystore."
           fi
 
       - name: Build Admin APK

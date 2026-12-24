@@ -114,12 +114,22 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 
 async function postJson<T>(path: string, payload: Record<string, unknown>): Promise<T> {
   const headers = await getAuthHeaders();
-  const response = await fetch(apiUrl(path), {
-    method: 'POST',
-    headers,
-    cache: 'no-store',
-    body: JSON.stringify(payload),
-  });
+  const base = getEffectiveAdminApiBase();
+  const targetLabel =
+    base || (typeof window !== 'undefined' ? window.location.origin : 'servidor local');
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers,
+      cache: 'no-store',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error(
+      `Não foi possível conectar ao servidor PIX (${targetLabel}). O servidor está offline, não publicado ou bloqueado pela rede.`,
+    );
+  }
 
   const rawText = await response.text();
   let parsed: Record<string, unknown> = {};
@@ -128,7 +138,7 @@ async function postJson<T>(path: string, payload: Record<string, unknown>): Prom
       parsed = JSON.parse(rawText) as Record<string, unknown>;
     } catch {
       throw new Error(
-        'O servidor de pagamentos não está disponível neste endereço. Abra o painel web ou configure VITE_API_BASE_URL.',
+        `O servidor de pagamentos não está disponível em ${targetLabel}. Publique o servidor ou ajuste o endereço em Credenciais & Pacote.`,
       );
     }
   }
@@ -137,7 +147,9 @@ async function postJson<T>(path: string, payload: Record<string, unknown>): Prom
     const errMsg =
       typeof parsed.error === 'string' && parsed.error.trim()
         ? parsed.error.trim()
-        : `Falha na comunicação com o servidor (HTTP ${response.status}).`;
+        : response.status === 404 || response.status === 502 || response.status === 503
+          ? `Servidor de pagamentos indisponível em ${targetLabel} (HTTP ${response.status}). Publique o painel ou verifique o endereço.`
+          : `Falha na comunicação com o servidor (HTTP ${response.status}).`;
     throw new Error(errMsg);
   }
 
@@ -235,6 +247,7 @@ export interface ClientPixOfferResponse {
   planTitle?: string;
   monthlyPriceCents?: number;
   monthlyDays?: number;
+  firstAccessBackdropUrl?: string;
 }
 
 export interface ClientSelfPixCreateResponse {
@@ -295,12 +308,19 @@ async function postClientJson<T>(
   path: string,
   payload: Record<string, unknown>,
 ): Promise<T> {
-  const response = await fetch(resolveClientApiUrl(configuredBase, path), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    cache: 'no-store',
-    body: JSON.stringify(payload),
-  });
+  let response: Response;
+  try {
+    response = await fetch(resolveClientApiUrl(configuredBase, path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error(
+      'Servidor de pagamentos PIX offline ou inacessível no momento. Peça ao administrador para publicar o servidor ou verificar o endereço configurado.',
+    );
+  }
   const raw = await response.text();
   let parsed: Record<string, unknown> = {};
   if (raw) {
@@ -316,7 +336,9 @@ async function postClientJson<T>(
     const msg =
       typeof parsed.error === 'string' && parsed.error.trim()
         ? parsed.error.trim()
-        : `Falha ao comunicar com o servidor PIX (HTTP ${response.status}).`;
+        : response.status === 404 || response.status === 502 || response.status === 503
+          ? `Servidor PIX indisponível no momento (HTTP ${response.status}). Peça ao administrador para verificar se o servidor está publicado.`
+          : `Falha ao comunicar com o servidor PIX (HTTP ${response.status}).`;
     throw new Error(msg);
   }
   return parsed as T;

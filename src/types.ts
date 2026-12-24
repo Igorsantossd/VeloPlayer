@@ -8,6 +8,8 @@ export type NavSection =
   | 'player'
   | 'overview'
   | 'devices'
+  | 'branches'
+  | 'security'
   | 'pix'
   | 'servers'
   | 'playlists'
@@ -22,6 +24,7 @@ export interface WorkspaceBranding {
   tagline: string;
   logoUrl: string;
   backdropUrl: string;
+  firstAccessBackdropUrl?: string;
   accentColor: AccentKey;
   supportContact: string;
   disclaimerText: string;
@@ -68,6 +71,7 @@ export interface ClientDevice {
   deviceKey: string;
   serverId: string;
   serverDnsSnapshot: string;
+  branchId?: string;
   playlistUrl: string;
   status: DeviceStatus;
   expiresAt: string;
@@ -92,6 +96,7 @@ export interface DeviceConfigRecord {
   tagline: string;
   logoUrl: string;
   backdropUrl: string;
+  firstAccessBackdropUrl?: string;
   accentColor: AccentKey;
   supportContact: string;
   disclaimerText: string;
@@ -198,7 +203,69 @@ export interface PublicPixOffer {
   pixMonthlyPriceCents: number;
   pixMonthlyDays: number;
   pixApiBaseUrl: string;
+  firstAccessBackdropUrl?: string;
   updatedAt?: Timestamp;
+}
+
+export type BranchStatus = 'active' | 'paused';
+
+export interface BranchRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  code: string;
+  managerName: string;
+  city: string;
+  state: string;
+  status: BranchStatus;
+  maxDevices: number;
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export type IpRuleType = 'ip' | 'cidr' | 'country' | 'region';
+export type IpRuleAction = 'block' | 'allow';
+
+export interface IpRuleRecord {
+  id: string;
+  ownerId: string;
+  label: string;
+  type: IpRuleType;
+  value: string;
+  action: IpRuleAction;
+  enabled: boolean;
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PublicSecurityPolicy {
+  ownerId: string;
+  blockedIps: string[];
+  blockedCidrs: string[];
+  blockedCountries: string[];
+  blockedRegions: string[];
+  allowedIps: string[];
+  updatedAt?: Timestamp;
+}
+
+export interface DeviceAccessLogRecord {
+  id: string;
+  ownerId: string;
+  macAddress: string;
+  deviceKeyPrefix: string;
+  ip: string;
+  country: string;
+  countryCode: string;
+  region: string;
+  city: string;
+  isp: string;
+  action: 'allowed' | 'blocked';
+  blockReason: string;
+  appVersion: string;
+  platform: 'android' | 'web';
+  createdAt?: Timestamp;
 }
 
 export type MediaSection = 'live' | 'movies' | 'series';
@@ -247,6 +314,14 @@ export const SCHEMA_LIMITS = {
   PIX_QR_BASE64_MAX: 30000,
   PIX_TICKET_URL_MAX: 500,
   PIX_API_URL_MAX: 300,
+  BRANCH_NAME_MAX: 80,
+  BRANCH_CODE_MAX: 24,
+  MANAGER_NAME_MAX: 80,
+  CITY_MAX: 80,
+  STATE_MAX: 40,
+  IP_RULE_LABEL_MAX: 80,
+  IP_RULE_VALUE_MAX: 80,
+  ACCESS_REASON_MAX: 160,
 } as const;
 
 export const SCHEMA_PATTERNS = {
@@ -320,6 +395,8 @@ export const ACCENT_PRESETS: Record<
 };
 
 export const DEFAULT_BACKDROP_PATH = '';
+export const DEFAULT_FIRST_ACCESS_BACKDROP_PATH =
+  '/src/assets/images/futuristic_player_backdrop_1798118430180.jpg';
 export const ADMIN_BANNER_PATH = '';
 
 export const LAYOUT_THEME_OPTIONS: {
@@ -349,6 +426,7 @@ export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   tagline: 'Reprodutor de mídia white-label para listas próprias e autorizadas.',
   logoUrl: '',
   backdropUrl: '',
+  firstAccessBackdropUrl: DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
   accentColor: 'amber',
   supportContact: '',
   disclaimerText:

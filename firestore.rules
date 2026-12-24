@@ -40,7 +40,7 @@ service cloud.firestore {
           'accentColor', 'supportContact', 'disclaimerText', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
+          'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
           'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput', 'epgUrl',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
@@ -53,6 +53,7 @@ service cloud.firestore {
         && data.tagline is string && data.tagline.size() <= 140
         && isOptionalHttpUrl(data.logoUrl, 500)
         && isOptionalHttpOrAssetUrl(data.backdropUrl, 500)
+        && (!('firstAccessBackdropUrl' in data) || isOptionalHttpOrAssetUrl(data.firstAccessBackdropUrl, 500))
         && data.accentColor in ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate']
         && data.supportContact is string && data.supportContact.size() <= 120
         && data.disclaimerText is string && data.disclaimerText.size() <= 240
@@ -99,7 +100,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'macAddress', 'clientName', 'deviceKey', 'serverId',
-          'serverDnsSnapshot', 'playlistUrl', 'status', 'expiresAt', 'notes',
+          'serverDnsSnapshot', 'branchId', 'playlistUrl', 'status', 'expiresAt', 'notes',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
@@ -110,6 +111,7 @@ service cloud.firestore {
         && data.deviceKey.matches('^[A-Z0-9\\-]+$')
         && data.serverId is string && data.serverId.size() <= 128
         && data.serverId.matches('^$|^[a-zA-Z0-9_\\-]+$')
+        && (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128 && data.branchId.matches('^$|^[a-zA-Z0-9_\\-]+$')))
         && isOptionalHttpUrl(data.serverDnsSnapshot, 300)
         && isOptionalHttpUrl(data.playlistUrl, 500)
         && data.status in ['active', 'suspended']
@@ -142,7 +144,7 @@ service cloud.firestore {
           'serverDns', 'playlistUrl', 'status', 'expiresAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl',
+          'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
           'serverDns', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
@@ -157,6 +159,7 @@ service cloud.firestore {
         && data.tagline is string && data.tagline.size() <= 140
         && isOptionalHttpUrl(data.logoUrl, 500)
         && isOptionalHttpOrAssetUrl(data.backdropUrl, 500)
+        && (!('firstAccessBackdropUrl' in data) || isOptionalHttpOrAssetUrl(data.firstAccessBackdropUrl, 500))
         && data.accentColor in ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate']
         && data.supportContact is string && data.supportContact.size() <= 120
         && data.disclaimerText is string && data.disclaimerText.size() <= 240
@@ -199,7 +202,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'appName', 'tagline', 'logoUrl', 'backdropUrl',
+          'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
           'serverDns', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
@@ -256,7 +259,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'appName', 'accentColor', 'supportContact',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays',
-          'pixApiBaseUrl', 'updatedAt'
+          'pixApiBaseUrl', 'firstAccessBackdropUrl', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId)
         && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
@@ -267,6 +270,7 @@ service cloud.firestore {
         && data.pixMonthlyPriceCents is int && data.pixMonthlyPriceCents >= 100 && data.pixMonthlyPriceCents <= 10000000
         && data.pixMonthlyDays is int && data.pixMonthlyDays >= 1 && data.pixMonthlyDays <= 3650
         && isOptionalHttpsUrl(data.pixApiBaseUrl, 300)
+        && (!('firstAccessBackdropUrl' in data) || isOptionalHttpOrAssetUrl(data.firstAccessBackdropUrl, 500))
         && data.updatedAt is timestamp;
     }
 
@@ -285,7 +289,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName', 'accentColor', 'supportContact',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays',
-          'pixApiBaseUrl', 'updatedAt'
+          'pixApiBaseUrl', 'firstAccessBackdropUrl', 'updatedAt'
         ]);
       allow delete: if isValidId(ownerId) && isOwner(ownerId);
     }
@@ -390,7 +394,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'appName', 'tagline', 'logoUrl', 'backdropUrl',
+          'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
           'globalDnsUrl', 'globalListUser', 'globalListPass', 'globalOutput', 'epgUrl',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
@@ -441,13 +445,20 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (incoming().diff(existing()).affectedKeys().hasOnly([
-              'macAddress', 'clientName', 'deviceKey', 'serverId',
+              'macAddress', 'clientName', 'deviceKey', 'serverId', 'branchId',
               'serverDnsSnapshot', 'playlistUrl', 'status', 'expiresAt', 'notes', 'updatedAt'
             ]) && (
               incoming().serverId == '' ||
               incoming().serverId == existing().serverId ||
               exists(/databases/$(database)/documents/workspaces/$(ownerId)/servers/$(incoming().serverId))
+            ) && (
+              !('branchId' in incoming()) ||
+              incoming().branchId == '' ||
+              (('branchId' in existing()) && incoming().branchId == existing().branchId) ||
+              exists(/databases/$(database)/documents/workspaces/$(ownerId)/branches/$(incoming().branchId))
             ))
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['branchId', 'updatedAt'])
             ||
             incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'updatedAt'])
             ||
@@ -532,6 +543,168 @@ service cloud.firestore {
           ]);
         allow delete: if isValidId(ownerId) && isValidId(paymentId) && isOwner(ownerId);
       }
+
+      match /branches/{branchId} {
+        allow get: if isValidId(ownerId) && isValidId(branchId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId)
+          && isValidId(branchId)
+          && isOwner(ownerId)
+          && isValidBranch(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId)
+          && isValidId(branchId)
+          && isOwner(ownerId)
+          && isValidBranch(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'code', 'managerName', 'city', 'state', 'status', 'maxDevices', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(ownerId) && isValidId(branchId) && isOwner(ownerId);
+      }
+
+      match /ipRules/{ruleId} {
+        allow get: if isValidId(ownerId) && isValidId(ruleId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId)
+          && isValidId(ruleId)
+          && isOwner(ownerId)
+          && isValidIpRule(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId)
+          && isValidId(ruleId)
+          && isOwner(ownerId)
+          && isValidIpRule(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'type', 'value', 'action', 'enabled', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(ownerId) && isValidId(ruleId) && isOwner(ownerId);
+      }
+    }
+
+    function isStringListBounded(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isValidBranch(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'code', 'managerName', 'city', 'state',
+          'status', 'maxDevices', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'code', 'managerName', 'city', 'state',
+          'status', 'maxDevices', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 24
+        && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.managerName is string && data.managerName.size() <= 80
+        && data.city is string && data.city.size() <= 80
+        && data.state is string && data.state.size() <= 40
+        && data.status in ['active', 'paused']
+        && data.maxDevices is int && data.maxDevices >= 0 && data.maxDevices <= 100000
+        && data.notes is string && data.notes.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIpRule(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'label', 'type', 'value', 'action', 'enabled', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'label', 'type', 'value', 'action', 'enabled', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.type in ['ip', 'cidr', 'country', 'region']
+        && data.value is string && data.value.size() >= 1 && data.value.size() <= 80
+        && data.action in ['block', 'allow']
+        && data.enabled is bool
+        && data.notes is string && data.notes.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicSecurityPolicy(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'blockedIps', 'blockedCidrs', 'blockedCountries', 'blockedRegions', 'allowedIps', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'blockedIps', 'blockedCidrs', 'blockedCountries', 'blockedRegions', 'allowedIps', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId)
+        && isStringListBounded(data.blockedIps, 200)
+        && isStringListBounded(data.blockedCidrs, 100)
+        && isStringListBounded(data.blockedCountries, 100)
+        && isStringListBounded(data.blockedRegions, 100)
+        && isStringListBounded(data.allowedIps, 100)
+        && data.updatedAt is timestamp;
+    }
+
+    match /publicSecurityPolicies/{ownerId} {
+      allow get: if isValidId(ownerId);
+      allow list: if false;
+      allow create: if isValidId(ownerId)
+        && isOwner(ownerId)
+        && isValidPublicSecurityPolicy(incoming(), ownerId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ownerId)
+        && isOwner(ownerId)
+        && isValidPublicSecurityPolicy(incoming(), ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'blockedIps', 'blockedCidrs', 'blockedCountries', 'blockedRegions', 'allowedIps', 'updatedAt'
+        ]);
+      allow delete: if isValidId(ownerId) && isOwner(ownerId);
+    }
+
+    function isValidDeviceAccessLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'macAddress', 'deviceKeyPrefix', 'ip', 'country', 'countryCode',
+          'region', 'city', 'isp', 'action', 'blockReason', 'appVersion', 'platform', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'macAddress', 'deviceKeyPrefix', 'ip', 'country', 'countryCode',
+          'region', 'city', 'isp', 'action', 'blockReason', 'appVersion', 'platform', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.macAddress is string && data.macAddress.size() == 17
+        && data.macAddress.matches('^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
+        && data.deviceKeyPrefix is string && data.deviceKeyPrefix.size() <= 12
+        && data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64
+        && data.country is string && data.country.size() <= 64
+        && data.countryCode is string && data.countryCode.size() <= 8
+        && data.region is string && data.region.size() <= 80
+        && data.city is string && data.city.size() <= 80
+        && data.isp is string && data.isp.size() <= 120
+        && data.action in ['allowed', 'blocked']
+        && data.blockReason is string && data.blockReason.size() <= 160
+        && data.appVersion is string && data.appVersion.size() <= 32
+        && data.platform in ['android', 'web']
+        && data.createdAt is timestamp;
+    }
+
+    match /deviceAccessLogs/{logId} {
+      allow get: if isValidId(logId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(logId)
+        && isValidDeviceAccessLog(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/publicPixOffers/$(incoming().ownerId));
+      allow update: if false;
+      allow delete: if isValidId(logId) && isVerified() && existing().ownerId == request.auth.uid;
     }
 
     function isValidMercadoPagoConfig(data, ownerId) {

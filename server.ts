@@ -204,6 +204,7 @@ interface FirestorePublicPixOfferView {
   pixMonthlyPriceCents: number;
   pixMonthlyDays: number;
   pixApiBaseUrl: string;
+  firstAccessBackdropUrl: string;
 }
 
 async function fetchPublicPixOffer(ownerId: string): Promise<FirestorePublicPixOfferView | null> {
@@ -241,6 +242,7 @@ async function fetchPublicPixOffer(ownerId: string): Promise<FirestorePublicPixO
     pixMonthlyPriceCents: num('pixMonthlyPriceCents', 3000),
     pixMonthlyDays: num('pixMonthlyDays', 30),
     pixApiBaseUrl: str('pixApiBaseUrl'),
+    firstAccessBackdropUrl: str('firstAccessBackdropUrl'),
   };
 }
 
@@ -659,6 +661,7 @@ async function startServer(): Promise<void> {
       planTitle: offer.pixPlanTitle,
       monthlyPriceCents: offer.pixMonthlyPriceCents,
       monthlyDays: offer.pixMonthlyDays,
+      firstAccessBackdropUrl: offer.firstAccessBackdropUrl,
     });
   });
 
