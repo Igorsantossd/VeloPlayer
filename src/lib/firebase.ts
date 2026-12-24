@@ -110,6 +110,51 @@ export async function createBranchAuthAccount(
   }
 }
 
+export const RESELLER_AUTH_DOMAIN = 'revenda.veloplayer.app';
+
+export function normalizeResellerUsername(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '.')
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 48);
+}
+
+export function resolveResellerAuthEmail(usernameOrEmail: string): string {
+  const trimmed = usernameOrEmail.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) return trimmed;
+  const user = normalizeResellerUsername(trimmed);
+  return user ? `${user}@${RESELLER_AUTH_DOMAIN}` : '';
+}
+
+export async function createResellerAuthAccount(
+  usernameOrEmail: string,
+  password: string,
+): Promise<{ uid: string; email: string; username: string }> {
+  const cleanInput = usernameOrEmail.trim().toLowerCase();
+  const cleanEmail = resolveResellerAuthEmail(cleanInput);
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Informe um usuário válido (letras, números, ponto ou traço) ou e-mail.');
+  }
+  const username = cleanInput.includes('@')
+    ? normalizeResellerUsername(cleanInput.split('@')[0] || '')
+    : normalizeResellerUsername(cleanInput);
+  const appName = `vp-reseller-provision-${Date.now()}`;
+  const existing = getApps().find((a) => a.name === appName);
+  const secondaryApp = existing ?? initializeApp(firebaseConfig, appName);
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    const credential = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    const uid = credential.user.uid;
+    await signOut(secondaryAuth);
+    return { uid, email: cleanEmail, username };
+  } finally {
+    await deleteApp(secondaryApp).catch(() => undefined);
+  }
+}
+
 export async function logoutAccount(): Promise<void> {
   return signOut(auth);
 }
@@ -125,9 +170,9 @@ export function formatAuthError(error: unknown): string {
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'E-mail ou senha inválidos.';
+      return 'Usuário, e-mail ou senha inválidos.';
     case 'auth/email-already-in-use':
-      return 'Este e-mail já está cadastrado. Use a aba Entrar.';
+      return 'Este usuário ou e-mail já está cadastrado.';
     case 'auth/weak-password':
       return 'A senha deve ter pelo menos 6 caracteres.';
     case 'auth/invalid-email':

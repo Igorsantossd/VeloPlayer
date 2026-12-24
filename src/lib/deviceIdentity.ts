@@ -1,14 +1,20 @@
 import { getNativeDeviceIdentity } from './nativePlayer';
-import { generateDeviceKey, generateMacAddress, normalizeMacInput } from './validators';
+import { normalizeMacInput } from './validators';
 
 const DEVICE_MAC_KEY = 'veloplayer_device_mac_v1';
 const DEVICE_KEY_KEY = 'veloplayer_device_key_v1';
 const DEVICE_PERSISTENT_KEY = 'veloplayer_device_persistent_v1';
+const DEVICE_SOURCE_KEY = 'veloplayer_device_source_v1';
+
+export type DeviceIdentitySource = 'hardware_mac' | 'android_id' | 'fingerprint' | 'local';
 
 export interface DeviceIdentity {
   macAddress: string;
   deviceKey: string;
   isPersistent?: boolean;
+  source?: DeviceIdentitySource;
+  osVersion?: string;
+  deviceModel?: string;
 }
 
 function persistDeviceIdentityCache(identity: DeviceIdentity) {
@@ -16,9 +22,57 @@ function persistDeviceIdentityCache(identity: DeviceIdentity) {
     localStorage.setItem(DEVICE_MAC_KEY, identity.macAddress);
     localStorage.setItem(DEVICE_KEY_KEY, identity.deviceKey);
     localStorage.setItem(DEVICE_PERSISTENT_KEY, identity.isPersistent ? '1' : '0');
+    if (identity.source) {
+      localStorage.setItem(DEVICE_SOURCE_KEY, identity.source);
+    }
   } catch {
     // Ignore restricted WebView storage errors
   }
+}
+
+function buildDeterministicBrowserIdentity(): DeviceIdentity {
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  const scr = typeof screen !== 'undefined' ? screen : null;
+  const tz = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      return '';
+    }
+  })();
+  const fingerprintParts = [
+    nav?.userAgent || 'unknown-ua',
+    nav?.platform || '',
+    nav?.language || '',
+    String(nav?.hardwareConcurrency || 0),
+    String(scr?.width || 0),
+    String(scr?.height || 0),
+    String(scr?.colorDepth || 0),
+    tz,
+  ].join('|');
+
+  const hex = sha256FallbackHex(new TextEncoder().encode(`veloplayer:fp:${fingerprintParts}`));
+  const b0 = ((parseInt(hex.slice(0, 2), 16) & 0xfe) | 0x02).toString(16).padStart(2, '0');
+  const macAddress = [
+    b0,
+    hex.slice(2, 4),
+    hex.slice(4, 6),
+    hex.slice(6, 8),
+    hex.slice(8, 10),
+    hex.slice(10, 12),
+  ]
+    .join(':')
+    .toUpperCase();
+
+  const keyNum = (parseInt(hex.slice(12, 20), 16) % 900000) + 100000;
+  const deviceKey = String(keyNum).padStart(6, '0');
+
+  return {
+    macAddress,
+    deviceKey,
+    isPersistent: false,
+    source: 'fingerprint',
+  };
 }
 
 export function getOrCreateDeviceIdentity(): DeviceIdentity {
@@ -26,24 +80,31 @@ export function getOrCreateDeviceIdentity(): DeviceIdentity {
     let mac = localStorage.getItem(DEVICE_MAC_KEY);
     let key = localStorage.getItem(DEVICE_KEY_KEY);
     const isPersistent = localStorage.getItem(DEVICE_PERSISTENT_KEY) === '1';
+    const rawSource = localStorage.getItem(DEVICE_SOURCE_KEY) as DeviceIdentitySource | null;
 
-    if (!mac || mac.length !== 17) {
-      mac = generateMacAddress();
-      localStorage.setItem(DEVICE_MAC_KEY, mac);
+    if (!mac || mac.length !== 17 || !key || key.length < 4) {
+      const fp = buildDeterministicBrowserIdentity();
+      if (!mac || mac.length !== 17) {
+        mac = fp.macAddress;
+        localStorage.setItem(DEVICE_MAC_KEY, mac);
+      }
+      if (!key || key.length < 4) {
+        key = fp.deviceKey;
+        localStorage.setItem(DEVICE_KEY_KEY, key);
+      }
+      if (!rawSource) {
+        localStorage.setItem(DEVICE_SOURCE_KEY, 'fingerprint');
+      }
     }
 
-    if (!key || key.length < 4) {
-      key = generateDeviceKey();
-      localStorage.setItem(DEVICE_KEY_KEY, key);
-    }
-
-    return { macAddress: mac, deviceKey: key, isPersistent };
-  } catch {
     return {
-      macAddress: generateMacAddress(),
-      deviceKey: generateDeviceKey(),
-      isPersistent: false,
+      macAddress: mac,
+      deviceKey: key,
+      isPersistent,
+      source: rawSource ?? 'fingerprint',
     };
+  } catch {
+    return buildDeterministicBrowserIdentity();
   }
 }
 
@@ -54,6 +115,9 @@ export async function resolvePersistentDeviceIdentity(): Promise<DeviceIdentity 
     macAddress: nativeId.macAddress,
     deviceKey: nativeId.deviceKey,
     isPersistent: nativeId.persistent,
+    source: nativeId.source,
+    osVersion: nativeId.osVersion,
+    deviceModel: nativeId.deviceModel,
   };
   persistDeviceIdentityCache(resolved);
   return resolved;

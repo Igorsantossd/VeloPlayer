@@ -1037,43 +1037,44 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         Map<String, String> defaultHeaders = new HashMap<>();
         defaultHeaders.put("Accept", "*/*");
+        defaultHeaders.put("Connection", "keep-alive");
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(6000)
-                .setReadTimeoutMs(10000)
+                .setConnectTimeoutMs(4000)
+                .setReadTimeoutMs(8000)
                 .setUserAgent(DEFAULT_USER_AGENT)
                 .setDefaultRequestProperties(defaultHeaders);
 
-        // Ultra-fast startup buffer profile: first frame in ~500ms while keeping smooth playback
+        // Instant-start buffer profile: first frame in ~250ms, fast rebuffer recovery, smooth playback
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(8000, 25000, 500, 1200)
+                .setBufferDurationsMs(2500, 15000, 250, 600)
                 .setPrioritizeTimeOverSizeThresholds(true)
-                .setBackBuffer(2000, false)
+                .setBackBuffer(1500, false)
                 .build();
 
-        // Faster live TS lock while preserving non-IDR keyframe support for 4K/HEVC streams
+        // 4x faster live TS lock while preserving non-IDR keyframe support for 4K/HEVC streams
         DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
                 .setTsExtractorFlags(
                         DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
                                 | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
                 )
-                .setTsExtractorTimestampSearchBytes(112800 * 4);
+                .setTsExtractorTimestampSearchBytes(112800);
 
         DefaultMediaSourceFactory mediaSourceFactory =
                 new DefaultMediaSourceFactory(httpFactory, extractorsFactory);
 
-        // Prefer maximum available quality up to true 4K UHD (3840x2160) with HEVC/H.264 priority
+        // Fast-start ABR: opens immediately on fastest ready rendition and ramps up to true 4K UHD (3840x2160)
         DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
         trackSelector.setParameters(
                 trackSelector.buildUponParameters()
                         .setMaxVideoSize(3840, 2160)
-                        .setPreferredVideoMimeTypes(MimeTypes.VIDEO_H265, MimeTypes.VIDEO_H264)
+                        .setPreferredVideoMimeTypes(MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H265)
                         .setAllowVideoMixedMimeTypeAdaptiveness(true)
                         .setAllowVideoNonSeamlessAdaptiveness(true)
                         .setExceedVideoConstraintsIfNecessary(true)
-                        .setForceHighestSupportedBitrate(true)
+                        .setForceHighestSupportedBitrate(false)
                         .build()
         );
 

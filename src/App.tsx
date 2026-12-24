@@ -82,6 +82,7 @@ import { BranchesView } from './components/BranchesView';
 import { BranchPortalView } from './components/BranchPortalView';
 import { SecurityAccessView } from './components/SecurityAccessView';
 import { ResellersView } from './components/ResellersView';
+import { ResellerPortalView } from './components/ResellerPortalView';
 import { ClientPixModal } from './components/ClientPixModal';
 
 const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
@@ -1019,7 +1020,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
   }
 
   if (
-    (!workspace.user || (!workspace.branchMember && !workspace.emailVerified)) &&
+    (!workspace.user || (!workspace.branchMember && !workspace.resellerMember && !workspace.emailVerified)) &&
     previewPlayerMode &&
     !IS_ADMIN_ONLY_APP
   ) {
@@ -1073,6 +1074,16 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
     return (
       <BranchPortalView
         member={workspace.branchMember}
+        userEmail={workspace.user.email || ''}
+        onLogout={logoutAccount}
+      />
+    );
+  }
+
+  if (workspace.resellerMember) {
+    return (
+      <ResellerPortalView
+        member={workspace.resellerMember}
         userEmail={workspace.user.email || ''}
         onLogout={logoutAccount}
       />

@@ -28,6 +28,27 @@ service cloud.firestore {
     function isBranchMemberOf(ownerId, branchId) {
       return isActiveBranchMember(ownerId) && branchMemberData().branchId == branchId;
     }
+    function hasResellerMemberDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/resellerMembers/$(request.auth.uid));
+    }
+    function resellerMemberData() {
+      return get(/databases/$(database)/documents/resellerMembers/$(request.auth.uid)).data;
+    }
+    function isActiveResellerMember(ownerId) {
+      return hasResellerMemberDoc()
+        && resellerMemberData().ownerId == ownerId
+        && resellerMemberData().role == 'reseller'
+        && resellerMemberData().active == true;
+    }
+    function isResellerMemberOf(ownerId, resellerId) {
+      return isActiveResellerMember(ownerId)
+        && resellerId is string
+        && resellerId.size() >= 1
+        && resellerMemberData().resellerId == resellerId;
+    }
+    function resellerDocPath(ownerId, resellerId) {
+      return /databases/$(database)/documents/workspaces/$(ownerId)/resellers/$(resellerId);
+    }
 
     function isOptionalHttpOrAssetUrl(url, maxLen) {
       return url is string && url.size() <= maxLen && (
@@ -117,7 +138,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'macAddress', 'clientName', 'deviceKey', 'serverId',
-          'serverDnsSnapshot', 'branchId', 'playlistUrl', 'status', 'expiresAt', 'notes',
+          'serverDnsSnapshot', 'branchId', 'resellerId', 'playlistUrl', 'status', 'expiresAt', 'notes',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId
@@ -129,6 +150,7 @@ service cloud.firestore {
         && data.serverId is string && data.serverId.size() <= 128
         && data.serverId.matches('^$|^[a-zA-Z0-9_\\-]+$')
         && (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128 && data.branchId.matches('^$|^[a-zA-Z0-9_\\-]+$')))
+        && (!('resellerId' in data) || (data.resellerId is string && data.resellerId.size() <= 128 && data.resellerId.matches('^$|^[a-zA-Z0-9_\\-]+$')))
         && isOptionalHttpUrl(data.serverDnsSnapshot, 300)
         && isOptionalHttpUrl(data.playlistUrl, 500)
         && data.status in ['active', 'suspended']
@@ -163,7 +185,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'serverDns', 'branchId', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
+          'serverDns', 'branchId', 'resellerId', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
@@ -183,6 +205,7 @@ service cloud.firestore {
         && data.disclaimerText is string && data.disclaimerText.size() <= 240
         && isOptionalHttpUrl(data.serverDns, 300)
         && (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128 && data.branchId.matches('^$|^[a-zA-Z0-9_\\-]+$')))
+        && (!('resellerId' in data) || (data.resellerId is string && data.resellerId.size() <= 128 && data.resellerId.matches('^$|^[a-zA-Z0-9_\\-]+$')))
         && isOptionalHttpUrl(data.playlistUrl, 500)
         && (!('epgUrl' in data) || isOptionalHttpUrl(data.epgUrl, 500))
         && data.status in ['active', 'suspended']
@@ -221,6 +244,15 @@ service cloud.firestore {
             && isBranchMemberOf(incoming().ownerId, incoming().branchId)
             && branchMemberData().canAddDevices == true
           )
+          ||
+          (
+            ('resellerId' in incoming())
+            && isResellerMemberOf(incoming().ownerId, incoming().resellerId)
+            && exists(resellerDocPath(incoming().ownerId, incoming().resellerId))
+            && get(resellerDocPath(incoming().ownerId, incoming().resellerId)).data.status == 'active'
+            && get(resellerDocPath(incoming().ownerId, incoming().resellerId)).data.creditsBalance >= 1
+            && getAfter(resellerDocPath(incoming().ownerId, incoming().resellerId)).data.creditsBalance == get(resellerDocPath(incoming().ownerId, incoming().resellerId)).data.creditsBalance - 1
+          )
         );
       allow update: if isValidHash(lookupHash)
         && isValidDeviceConfig(incoming())
@@ -229,7 +261,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'serverDns', 'branchId', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
+          'serverDns', 'branchId', 'resellerId', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
@@ -247,10 +279,24 @@ service cloud.firestore {
             && isBranchMemberOf(existing().ownerId, existing().branchId)
             && branchMemberData().canToggleDevices == true
           )
+          ||
+          (
+            ('resellerId' in existing())
+            && ('resellerId' in incoming())
+            && incoming().resellerId == existing().resellerId
+            && isResellerMemberOf(existing().ownerId, existing().resellerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
         );
-      allow delete: if isValidHash(lookupHash)
-        && isVerified()
-        && existing().ownerId == request.auth.uid;
+      allow delete: if isValidHash(lookupHash) && (
+        (isVerified() && existing().ownerId == request.auth.uid)
+        ||
+        (
+          ('resellerId' in existing())
+          && isResellerMemberOf(existing().ownerId, existing().resellerId)
+          && getAfter(resellerDocPath(existing().ownerId, existing().resellerId)).data.creditsBalance == get(resellerDocPath(existing().ownerId, existing().resellerId)).data.creditsBalance
+        )
+      );
     }
 
     function isValidDevicePresence(data) {
@@ -282,9 +328,18 @@ service cloud.firestore {
           'lastSeenAt', 'sessionStartedAt', 'sessionMinutes', 'activeChannel', 'appMode'
         ]);
       allow delete: if isValidHash(lookupHash)
-        && isVerified()
         && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
-        && get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId == request.auth.uid;
+        && (
+          (isVerified() && get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId == request.auth.uid)
+          ||
+          (
+            ('resellerId' in get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data)
+            && isResellerMemberOf(
+              get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId,
+              get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.resellerId
+            )
+          )
+        );
     }
 
     function isValidPublicPixOffer(data, ownerId) {
@@ -469,12 +524,18 @@ service cloud.firestore {
         allow get: if isValidId(ownerId) && isValidId(deviceId) && (
           isOwner(ownerId)
           || (('branchId' in existing()) && isBranchMemberOf(ownerId, existing().branchId))
+          || (('resellerId' in existing()) && isResellerMemberOf(ownerId, existing().resellerId))
         );
         allow list: if (isOwner(ownerId) && existing().ownerId == request.auth.uid)
           || (
             isActiveBranchMember(ownerId)
             && ('branchId' in existing())
             && existing().branchId == branchMemberData().branchId
+          )
+          || (
+            isActiveResellerMember(ownerId)
+            && ('resellerId' in existing())
+            && existing().resellerId == resellerMemberData().resellerId
           );
         allow create: if isValidId(ownerId)
           && isValidId(deviceId)
@@ -493,6 +554,17 @@ service cloud.firestore {
               && branchMemberData().canAddDevices == true
               && incoming().serverId == ''
             )
+            ||
+            (
+              ('resellerId' in incoming())
+              && isResellerMemberOf(ownerId, incoming().resellerId)
+              && incoming().serverId == ''
+              && incoming().playlistUrl == ''
+              && exists(resellerDocPath(ownerId, incoming().resellerId))
+              && get(resellerDocPath(ownerId, incoming().resellerId)).data.status == 'active'
+              && get(resellerDocPath(ownerId, incoming().resellerId)).data.creditsBalance >= 1
+              && getAfter(resellerDocPath(ownerId, incoming().resellerId)).data.creditsBalance == get(resellerDocPath(ownerId, incoming().resellerId)).data.creditsBalance - 1
+            )
           );
         allow update: if isValidId(ownerId)
           && isValidId(deviceId)
@@ -505,7 +577,7 @@ service cloud.firestore {
               isOwner(ownerId)
               && (
                 (incoming().diff(existing()).affectedKeys().hasOnly([
-                  'macAddress', 'clientName', 'deviceKey', 'serverId', 'branchId',
+                  'macAddress', 'clientName', 'deviceKey', 'serverId', 'branchId', 'resellerId',
                   'serverDnsSnapshot', 'playlistUrl', 'status', 'expiresAt', 'notes', 'updatedAt'
                 ]) && (
                   incoming().serverId == '' ||
@@ -519,6 +591,8 @@ service cloud.firestore {
                 ))
                 ||
                 incoming().diff(existing()).affectedKeys().hasOnly(['branchId', 'updatedAt'])
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['resellerId', 'updatedAt'])
                 ||
                 incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'updatedAt'])
                 ||
@@ -541,8 +615,25 @@ service cloud.firestore {
                 'clientName', 'status', 'expiresAt', 'notes', 'updatedAt'
               ])
             )
+            ||
+            (
+              ('resellerId' in existing())
+              && isResellerMemberOf(ownerId, existing().resellerId)
+              && incoming().resellerId == existing().resellerId
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientName', 'status', 'notes', 'updatedAt'
+              ])
+            )
           );
-        allow delete: if isValidId(ownerId) && isValidId(deviceId) && isOwner(ownerId);
+        allow delete: if isValidId(ownerId) && isValidId(deviceId) && (
+          isOwner(ownerId)
+          ||
+          (
+            ('resellerId' in existing())
+            && isResellerMemberOf(ownerId, existing().resellerId)
+            && getAfter(resellerDocPath(ownerId, existing().resellerId)).data.creditsBalance == get(resellerDocPath(ownerId, existing().resellerId)).data.creditsBalance
+          )
+        );
       }
 
       match /playlists/{playlistId} {
@@ -687,7 +778,9 @@ service cloud.firestore {
       }
 
       match /resellers/{resellerId} {
-        allow get: if isValidId(ownerId) && isValidId(resellerId) && isOwner(ownerId);
+        allow get: if isValidId(ownerId) && isValidId(resellerId) && (
+          isOwner(ownerId) || isResellerMemberOf(ownerId, resellerId)
+        );
         allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(ownerId)
           && isValidId(resellerId)
@@ -697,15 +790,55 @@ service cloud.firestore {
           && incoming().updatedAt == request.time;
         allow update: if isValidId(ownerId)
           && isValidId(resellerId)
-          && isOwner(ownerId)
           && isValidReseller(incoming(), ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'contact', 'email', 'planId', 'planNameSnapshot',
-            'creditsBalance', 'status', 'expiresAt', 'notes', 'updatedAt'
-          ]);
+          && (
+            (
+              isOwner(ownerId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'contact', 'email', 'planId', 'planNameSnapshot',
+                'creditsBalance', 'creditsUsed', 'creditsDeletedLost',
+                'status', 'expiresAt', 'notes',
+                'accessUsername', 'accessEmail', 'accessUid', 'accessEnabled',
+                'updatedAt'
+              ])
+            )
+            ||
+            (
+              isResellerMemberOf(ownerId, resellerId)
+              && existing().status == 'active'
+              && (
+                (
+                  existing().creditsBalance >= 1
+                  && incoming().creditsBalance == existing().creditsBalance - 1
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'creditsBalance', 'creditsUsed', 'updatedAt'
+                  ])
+                  && ('creditsUsed' in incoming())
+                  && incoming().creditsUsed is int
+                  && (
+                    (!('creditsUsed' in existing()) && incoming().creditsUsed == 1)
+                    || (('creditsUsed' in existing()) && incoming().creditsUsed == existing().creditsUsed + 1)
+                  )
+                )
+                ||
+                (
+                  incoming().creditsBalance == existing().creditsBalance
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'creditsDeletedLost', 'updatedAt'
+                  ])
+                  && ('creditsDeletedLost' in incoming())
+                  && incoming().creditsDeletedLost is int
+                  && (
+                    (!('creditsDeletedLost' in existing()) && incoming().creditsDeletedLost == 1)
+                    || (('creditsDeletedLost' in existing()) && incoming().creditsDeletedLost == existing().creditsDeletedLost + 1)
+                  )
+                )
+              )
+            )
+          );
         allow delete: if isValidId(ownerId) && isValidId(resellerId) && isOwner(ownerId);
       }
     }
@@ -971,9 +1104,12 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'contact', 'email', 'planId', 'planNameSnapshot',
-          'creditsBalance', 'status', 'expiresAt', 'notes', 'createdAt', 'updatedAt'
+          'creditsBalance', 'creditsUsed', 'creditsDeletedLost',
+          'status', 'expiresAt', 'notes',
+          'accessUsername', 'accessEmail', 'accessUid', 'accessEnabled',
+          'createdAt', 'updatedAt'
         ])
-        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.ownerId is string && data.ownerId == ownerId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.contact is string && data.contact.size() <= 120
         && data.email is string && data.email.size() <= 160
@@ -981,12 +1117,60 @@ service cloud.firestore {
         && data.planId.matches('^$|^[a-zA-Z0-9_\\-]+$')
         && data.planNameSnapshot is string && data.planNameSnapshot.size() <= 80
         && data.creditsBalance is int && data.creditsBalance >= 0 && data.creditsBalance <= 10000000
+        && (!('creditsUsed' in data) || (data.creditsUsed is int && data.creditsUsed >= 0 && data.creditsUsed <= 10000000))
+        && (!('creditsDeletedLost' in data) || (data.creditsDeletedLost is int && data.creditsDeletedLost >= 0 && data.creditsDeletedLost <= 10000000))
         && data.status in ['active', 'paused']
         && data.expiresAt is string && data.expiresAt.size() <= 10
         && data.expiresAt.matches('^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.notes is string && data.notes.size() <= 240
+        && (!('accessUsername' in data) || (data.accessUsername is string && data.accessUsername.size() <= 48 && data.accessUsername.matches('^$|^[a-z0-9._\\-]+$')))
+        && (!('accessEmail' in data) || (data.accessEmail is string && data.accessEmail.size() <= 160))
+        && (!('accessUid' in data) || (data.accessUid is string && data.accessUid.size() <= 128 && data.accessUid.matches('^$|^[a-zA-Z0-9_\\-]+$')))
+        && (!('accessEnabled' in data) || data.accessEnabled is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidResellerMember(data) {
+      return data.keys().hasAll([
+          'ownerId', 'resellerId', 'username', 'email', 'role', 'active',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'resellerId', 'username', 'email', 'role', 'active',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.resellerId is string && isValidId(data.resellerId)
+        && data.username is string && data.username.size() <= 48 && data.username.matches('^$|^[a-z0-9._\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role == 'reseller'
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /resellerMembers/{resellerUid} {
+      allow get: if isValidId(resellerUid) && isSignedIn() && (
+        request.auth.uid == resellerUid || isOwner(existing().ownerId)
+      );
+      allow list: if false;
+      allow create: if isValidId(resellerUid)
+        && isValidResellerMember(incoming())
+        && isOwner(incoming().ownerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(resellerUid)
+        && isValidResellerMember(incoming())
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().resellerId == existing().resellerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'email', 'active', 'updatedAt'
+        ]);
+      allow delete: if isValidId(resellerUid) && isOwner(existing().ownerId);
     }
   }
 }

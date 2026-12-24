@@ -74,6 +74,7 @@ export interface ClientDevice {
   serverId: string;
   serverDnsSnapshot: string;
   branchId?: string;
+  resellerId?: string;
   playlistUrl: string;
   status: DeviceStatus;
   expiresAt: string;
@@ -104,6 +105,7 @@ export interface DeviceConfigRecord {
   disclaimerText: string;
   serverDns: string;
   branchId?: string;
+  resellerId?: string;
   playlistUrl: string;
   epgUrl?: string;
   status: DeviceStatus;
@@ -316,9 +318,27 @@ export interface ResellerRecord {
   planId: string;
   planNameSnapshot: string;
   creditsBalance: number;
+  creditsUsed?: number;
+  creditsDeletedLost?: number;
   status: ResellerStatus;
   expiresAt: string;
   notes: string;
+  accessUsername?: string;
+  accessEmail?: string;
+  accessUid?: string;
+  accessEnabled?: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface ResellerMemberRecord {
+  uid: string;
+  ownerId: string;
+  resellerId: string;
+  username: string;
+  email: string;
+  role: 'reseller';
+  active: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -331,6 +351,16 @@ export interface PlaylistItem {
   url: string;
   group: string;
   logo?: string;
+  backdrop?: string;
+  description?: string;
+  year?: string;
+  rating?: string;
+  duration?: string;
+  genre?: string;
+  streamId?: string;
+  seriesId?: string;
+  xtreamType?: 'live' | 'vod' | 'series';
+  containerExtension?: string;
   tvgId?: string;
   tvgName?: string;
   section?: MediaSection;
@@ -381,6 +411,7 @@ export const SCHEMA_LIMITS = {
   RESELLER_NAME_MAX: 80,
   RESELLER_CONTACT_MAX: 120,
   RESELLER_PLAN_NAME_MAX: 80,
+  RESELLER_USERNAME_MAX: 48,
 } as const;
 
 export const SCHEMA_PATTERNS = {

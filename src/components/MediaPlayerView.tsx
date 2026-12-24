@@ -33,10 +33,17 @@ import {
   type WorkspaceBranding,
 } from '../types';
 import {
+  cacheParsedM3u,
   classifyPlaylistItem,
+  extractXtreamCredentials,
   fetchAuthorizedM3uWithMeta,
+  fetchXtreamCatalogEnrichment,
+  fetchXtreamSeriesInfo,
+  fetchXtreamVodInfo,
   getCachedM3uSync,
   parseM3uWithMeta,
+  type XtreamSeriesInfo,
+  type XtreamVodInfo,
 } from '../lib/m3uParser';
 import {
   fetchEpgFromCandidates,
@@ -163,6 +170,7 @@ function MediaArtwork({
           src={logo}
           alt={name}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className={`relative z-10 w-full h-full transition-transform duration-200 group-hover:scale-[1.04] ${
@@ -188,6 +196,218 @@ function MediaArtwork({
           {quality}
         </span>
       )}
+
+      {/* Modal: Detalhes / Sinopse de Filmes e Séries + Episódios */}
+      {detailItem && (() => {
+        const isSeriesDetail = getItemSection(detailItem) === 'series';
+        const mergedLogo = detailVodInfo?.logo || detailSeriesInfo?.logo || detailItem.logo;
+        const mergedBackdrop =
+          detailVodInfo?.backdrop || detailSeriesInfo?.backdrop || detailItem.backdrop || mergedLogo;
+        const mergedDesc =
+          detailVodInfo?.description ||
+          detailSeriesInfo?.description ||
+          detailItem.description ||
+          '';
+        const mergedYear = detailVodInfo?.year || detailSeriesInfo?.year || detailItem.year;
+        const mergedRating = detailVodInfo?.rating || detailSeriesInfo?.rating || detailItem.rating;
+        const mergedGenre = detailVodInfo?.genre || detailSeriesInfo?.genre || detailItem.genre;
+        const mergedDuration = detailVodInfo?.duration || detailItem.duration;
+        const seasons = detailSeriesInfo?.seasons ?? [];
+        const activeSeason = seasons[detailSeasonIdx] ?? seasons[0];
+        const firstPlayableEpisode = activeSeason?.episodes?.[0];
+        const isFavDetail = favoritesSet.has(detailItem.url);
+
+        return (
+          <div
+            className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setDetailItem(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-4xl rounded-3xl overflow-hidden bg-[#060B15] border border-sky-400/20 shadow-[0_24px_80px_rgba(0,0,0,0.85)] max-h-[92dvh] flex flex-col"
+            >
+              {/* Backdrop hero */}
+              <div className="relative h-44 sm:h-56 w-full shrink-0 overflow-hidden bg-[#090F1D]">
+                {mergedBackdrop && isValidHttpUrl(mergedBackdrop) && (
+                  <img
+                    src={mergedBackdrop}
+                    alt={detailItem.name}
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover opacity-45 blur-[2px] scale-105"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#060B15] via-[#060B15]/55 to-black/25" />
+                <button
+                  type="button"
+                  onClick={() => setDetailItem(null)}
+                  aria-label="Fechar detalhes"
+                  className="absolute top-3.5 right-3.5 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-black/60 border border-white/15 text-slate-200 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="relative -mt-20 sm:-mt-24 px-5 sm:px-8 pb-6 overflow-y-auto space-y-5 flex-1">
+                <div className="flex flex-col sm:flex-row gap-5">
+                  <div className="w-28 sm:w-40 shrink-0 rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-[#0B1222]">
+                    <MediaArtwork
+                      logo={mergedLogo}
+                      name={detailItem.name}
+                      isPoster
+                      accentSoft={accent.soft}
+                      accentText={accent.text}
+                      quality={detectStreamQuality(detailItem.name)}
+                    />
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-3 pt-2 sm:pt-10">
+                    <div className="space-y-1">
+                      <p className="text-xs font-semibold text-sky-300 uppercase tracking-wider">
+                        {isSeriesDetail ? 'Série' : 'Filme'} · {detailItem.group}
+                      </p>
+                      <h2 className="font-display text-xl sm:text-3xl font-bold text-white leading-tight">
+                        {detailItem.name}
+                      </h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-slate-300 tabular-nums">
+                      {mergedYear && <span>{mergedYear}</span>}
+                      {mergedRating && <span className="text-amber-300">★ {mergedRating}</span>}
+                      {mergedDuration && <span>{mergedDuration}</span>}
+                      {mergedGenre && <span className="font-sans text-slate-400">{mergedGenre}</span>}
+                    </div>
+
+                    <div className="text-sm text-slate-300/95 leading-relaxed max-w-2xl">
+                      {detailLoading && !mergedDesc ? (
+                        <p className="text-xs text-slate-400">Buscando sinopse e detalhes...</p>
+                      ) : mergedDesc ? (
+                        <p>{mergedDesc}</p>
+                      ) : (
+                        <p className="text-xs text-slate-500">
+                          Sem sinopse cadastrada para este título na lista atual.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                      {(!isSeriesDetail || firstPlayableEpisode || !detailItem.seriesId) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isSeriesDetail && firstPlayableEpisode) {
+                              launchPlaybackNow({
+                                ...detailItem,
+                                id: `${detailItem.id}_ep_${firstPlayableEpisode.id}`,
+                                name: `${detailItem.name} · ${firstPlayableEpisode.title}`,
+                                url: firstPlayableEpisode.url,
+                                logo: firstPlayableEpisode.cover || mergedLogo,
+                              });
+                              return;
+                            }
+                            launchPlaybackNow({
+                              ...detailItem,
+                              logo: mergedLogo,
+                            });
+                          }}
+                          className="min-h-[44px] inline-flex items-center gap-2 px-6 text-sm font-semibold text-white rounded-xl vp-smooth cursor-pointer"
+                          style={{ backgroundColor: accent.primary }}
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          {isSeriesDetail && firstPlayableEpisode
+                            ? `Assistir T${activeSeason.seasonNumber} E${firstPlayableEpisode.episodeNum}`
+                            : 'Assistir agora'}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFavorites((prev) =>
+                            prev.includes(detailItem.url)
+                              ? prev.filter((x) => x !== detailItem.url)
+                              : [...prev, detailItem.url],
+                          )
+                        }
+                        className="min-h-[44px] inline-flex items-center gap-2 px-4 text-xs font-semibold text-slate-200 border border-sky-400/25 hover:border-sky-400/50 rounded-xl cursor-pointer"
+                      >
+                        <Heart
+                          className={`w-4 h-4 ${isFavDetail ? 'fill-rose-400 text-rose-400' : ''}`}
+                        />
+                        {isFavDetail ? 'Favoritado' : 'Favoritar'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Season & Episode picker for Series */}
+                {isSeriesDetail && seasons.length > 0 && activeSeason && (
+                  <div className="pt-4 border-t border-sky-400/15 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-display text-sm font-semibold text-white">Episódios</h3>
+                      <div className="flex flex-wrap gap-1.5">
+                        {seasons.map((s, idx) => (
+                          <button
+                            key={s.seasonNumber}
+                            type="button"
+                            onClick={() => setDetailSeasonIdx(idx)}
+                            className={`min-h-[34px] px-3 text-xs font-semibold rounded-lg border cursor-pointer ${
+                              idx === detailSeasonIdx
+                                ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                                : 'bg-[#040914] border-sky-400/15 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Temporada {s.seasonNumber}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto pr-1">
+                      {activeSeason.episodes.map((ep) => (
+                        <button
+                          key={ep.id}
+                          type="button"
+                          onClick={() =>
+                            launchPlaybackNow({
+                              ...detailItem,
+                              id: `${detailItem.id}_ep_${ep.id}`,
+                              name: `${detailItem.name} · ${ep.title}`,
+                              url: ep.url,
+                              logo: ep.cover || mergedLogo,
+                              description: ep.description || mergedDesc,
+                            })
+                          }
+                          className="text-left p-3 rounded-xl bg-[#040914]/90 border border-sky-400/15 hover:border-sky-400/50 transition-colors flex items-start gap-3 cursor-pointer"
+                        >
+                          <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-300 font-mono text-xs font-bold flex items-center justify-center shrink-0">
+                            {ep.episodeNum}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <p className="text-xs font-semibold text-white truncate">{ep.title}</p>
+                            {ep.duration && (
+                              <p className="text-[11px] font-mono text-slate-500">{ep.duration}</p>
+                            )}
+                            {ep.description && (
+                              <p className="text-[11px] text-slate-400 line-clamp-2">
+                                {ep.description}
+                              </p>
+                            )}
+                          </div>
+                          <Play className="w-3.5 h-3.5 text-sky-300 shrink-0 mt-1" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -239,6 +459,12 @@ export function MediaPlayerView({
   const [activeTab, setActiveTab] = useState<CatalogTab>('live');
   const [search, setSearch] = useState('');
   const [selectedGroup, setSelectedGroup] = useState('Todas');
+  const [detailItem, setDetailItem] = useState<PlaylistItem | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailVodInfo, setDetailVodInfo] = useState<XtreamVodInfo | null>(null);
+  const [detailSeriesInfo, setDetailSeriesInfo] = useState<XtreamSeriesInfo | null>(null);
+  const [detailSeasonIdx, setDetailSeasonIdx] = useState(0);
+  const xtreamEnrichRunRef = useRef<string>('');
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
@@ -507,11 +733,34 @@ export function MediaPlayerView({
     }
     const resolvedLabel = label || fallbackHost;
 
+    const triggerXtreamEnrichment = (urlForXtream: string, epgFallback: string) => {
+      if (!extractXtreamCredentials(urlForXtream)) return;
+      if (xtreamEnrichRunRef.current === urlForXtream) return;
+      xtreamEnrichRunRef.current = urlForXtream;
+      void fetchXtreamCatalogEnrichment(urlForXtream)
+        .then((enrichedItems) => {
+          if (!enrichedItems || enrichedItems.length === 0) return;
+          if (lastAttemptRef.current?.url !== urlForXtream) return;
+          setItems(enrichedItems);
+          cacheParsedM3u(urlForXtream, {
+            items: enrichedItems,
+            epgUrl: epgFallback || undefined,
+          });
+        })
+        .catch(() => {
+          // Keep fast M3U list if player_api.php is disabled on server
+        });
+    };
+
     // Instant paint from cache while network updates in background
     const cached = getCachedM3uSync(targetUrl);
     if (cached && cached.items.length > 0 && !options?.forceRefresh) {
       applyLoadedItems(cached.items, resolvedLabel, cached.epgUrl ?? '', targetUrl);
       setImportLoading(false);
+      // Only enrich in background if cached list wasn't already Xtream-enriched
+      if (!cached.items.some((it) => it.xtreamType)) {
+        triggerXtreamEnrichment(targetUrl, cached.epgUrl ?? '');
+      }
       return;
     }
 
@@ -524,6 +773,9 @@ export function MediaPlayerView({
         throw new Error('O servidor respondeu, mas nenhum canal válido foi encontrado.');
       }
       applyLoadedItems(result.items, resolvedLabel, result.epgUrl ?? '', targetUrl);
+      if (!result.items.some((it) => it.xtreamType)) {
+        triggerXtreamEnrichment(targetUrl, result.epgUrl ?? '');
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao carregar playlist.';
       const isHttpsMixed =
@@ -620,17 +872,22 @@ export function MediaPlayerView({
 
     if (looksHls && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: false,
+        enableWorker: typeof Worker !== 'undefined',
         lowLatencyMode: true,
-        maxBufferLength: 10,
-        maxMaxBufferLength: 24,
-        backBufferLength: 8,
+        startLevel: 0,
+        maxBufferLength: 6,
+        maxMaxBufferLength: 18,
+        maxBufferHole: 0.3,
+        nudgeOffset: 0.1,
+        backBufferLength: 4,
         startFragPrefetch: true,
         testBandwidth: false,
-        abrEwmaDefaultEstimate: 5000000,
-        manifestLoadingTimeOut: 8000,
-        levelLoadingTimeOut: 8000,
-        fragLoadingTimeOut: 10000,
+        abrEwmaDefaultEstimate: 800000,
+        liveSyncDurationCount: 2,
+        liveMaxLatencyDurationCount: 5,
+        manifestLoadingTimeOut: 5000,
+        levelLoadingTimeOut: 5000,
+        fragLoadingTimeOut: 7000,
         manifestLoadingMaxRetry: 2,
         levelLoadingMaxRetry: 2,
         fragLoadingMaxRetry: 3,
@@ -765,7 +1022,8 @@ export function MediaPlayerView({
     setOnly4k(false);
   };
 
-  const handleCardSelect = (item: PlaylistItem) => {
+  const launchPlaybackNow = (item: PlaylistItem) => {
+    setDetailItem(null);
     if (nativePlayerAvailable) {
       setSelectedId(null);
       void openInNativePlayer(item);
@@ -773,6 +1031,45 @@ export function MediaPlayerView({
     }
     setSelectedId(item.id);
     setHudVisible(true);
+  };
+
+  const handleCardSelect = (item: PlaylistItem) => {
+    const section = getItemSection(item);
+    // Canais ao vivo abrem instantaneamente (zapping rápido)
+    if (section === 'live') {
+      launchPlaybackNow(item);
+      return;
+    }
+
+    // Filmes e Séries abrem tela de Detalhes + Sinopse + Episódios
+    setDetailItem(item);
+    setDetailVodInfo(null);
+    setDetailSeriesInfo(null);
+    setDetailSeasonIdx(0);
+
+    const listUrl = activePlaylistUrl || primarySavedPlaylist?.url || '';
+    if (!listUrl || !extractXtreamCredentials(listUrl)) {
+      setDetailLoading(false);
+      return;
+    }
+
+    if (section === 'series' && item.seriesId) {
+      setDetailLoading(true);
+      void fetchXtreamSeriesInfo(listUrl, item.seriesId)
+        .then((info) => {
+          if (info) setDetailSeriesInfo(info);
+        })
+        .finally(() => setDetailLoading(false));
+    } else if (section === 'movies' && item.streamId) {
+      setDetailLoading(true);
+      void fetchXtreamVodInfo(listUrl, item.streamId)
+        .then((info) => {
+          if (info) setDetailVodInfo(info);
+        })
+        .finally(() => setDetailLoading(false));
+    } else {
+      setDetailLoading(false);
+    }
   };
 
   const handleFileSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1458,6 +1755,7 @@ export function MediaPlayerView({
                 <video
                   ref={videoRef}
                   playsInline
+                  preload="auto"
                   muted={isMuted}
                   onWaiting={() => setBuffering(true)}
                   onPlaying={() => {

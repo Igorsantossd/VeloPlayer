@@ -335,6 +335,7 @@ export function DevicesView({
                         <p className="text-xs text-slate-400 truncate mt-0.5">
                           {serverName || 'Sem servidor vinculado'}
                           {branchName ? ` · ${branchName}` : ''}
+                          {device.resellerId ? ' · Revenda' : ''}
                         </p>
                       </div>
                       <span
@@ -472,9 +473,13 @@ export function DevicesView({
                     <tr key={device.id} className="hover:bg-white/[0.02]">
                       <td className="py-3 px-4">
                         <p className="font-medium text-slate-100">{device.clientName}</p>
-                        {(branchName || device.notes) && (
+                        {(branchName || device.resellerId || device.notes) && (
                           <p className="text-xs text-slate-500 truncate max-w-[200px]">
-                            {[branchName ? `Filial: ${branchName}` : '', device.notes]
+                            {[
+                              branchName ? `Filial: ${branchName}` : '',
+                              device.resellerId ? 'Revenda' : '',
+                              device.notes,
+                            ]
                               .filter(Boolean)
                               .join(' · ')}
                           </p>

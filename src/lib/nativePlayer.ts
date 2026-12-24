@@ -8,8 +8,10 @@ export interface NativeAppInfo {
 export interface NativeDeviceIdentity {
   macAddress: string;
   deviceKey: string;
-  source: 'android_id' | 'local';
+  source: 'hardware_mac' | 'android_id' | 'local';
   persistent: boolean;
+  osVersion?: string;
+  deviceModel?: string;
 }
 
 export interface ApkDownloadProgress {
@@ -42,6 +44,8 @@ interface NativePlayerPluginBridge {
     macAddress?: string;
     deviceKey?: string;
     source?: string;
+    osVersion?: string;
+    deviceModel?: string;
     persistent?: boolean;
   }>;
   downloadAndInstallApk?(options: {
@@ -89,11 +93,19 @@ export async function getNativeDeviceIdentity(): Promise<NativeDeviceIdentity | 
     ) {
       return null;
     }
+    const normalizedSource: NativeDeviceIdentity['source'] =
+      info.source === 'hardware_mac'
+        ? 'hardware_mac'
+        : info.source === 'android_id'
+          ? 'android_id'
+          : 'local';
     return {
       macAddress: info.macAddress.trim().toUpperCase(),
       deviceKey: info.deviceKey.trim().toUpperCase(),
-      source: 'android_id',
+      source: normalizedSource,
       persistent: info.persistent !== false,
+      osVersion: typeof info.osVersion === 'string' ? info.osVersion : undefined,
+      deviceModel: typeof info.deviceModel === 'string' ? info.deviceModel : undefined,
     };
   } catch {
     return null;

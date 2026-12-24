@@ -77,6 +77,7 @@
         "serverId": { "type": "string" },
         "serverDnsSnapshot": { "type": "string" },
         "branchId": { "type": "string", "description": "ID opcional da filial responsável pelo dispositivo." },
+        "resellerId": { "type": "string", "description": "ID opcional do revendedor responsável pelo dispositivo." },
         "playlistUrl": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "suspended"] },
         "expiresAt": { "type": "string", "description": "Data ISO YYYY-MM-DD." },
@@ -132,6 +133,7 @@
         "disclaimerText": { "type": "string" },
         "serverDns": { "type": "string" },
         "branchId": { "type": "string", "description": "ID opcional da filial responsável pelo dispositivo." },
+        "resellerId": { "type": "string", "description": "ID opcional do revendedor responsável pelo dispositivo." },
         "playlistUrl": { "type": "string" },
         "epgUrl": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "suspended"] },
@@ -470,13 +472,35 @@
         "planId": { "type": "string" },
         "planNameSnapshot": { "type": "string" },
         "creditsBalance": { "type": "integer" },
+        "creditsUsed": { "type": "integer", "description": "Total de créditos consumidos ao cadastrar MACs." },
+        "creditsDeletedLost": { "type": "integer", "description": "MACs excluídos sem estorno de crédito na carteira." },
         "status": { "type": "string", "enum": ["active", "paused"] },
         "expiresAt": { "type": "string", "description": "Data ISO YYYY-MM-DD ou vazio." },
         "notes": { "type": "string" },
+        "accessUsername": { "type": "string", "description": "Usuário exclusivo de login do revendedor." },
+        "accessEmail": { "type": "string", "description": "E-mail autenticado no Firebase Auth para login do revendedor." },
+        "accessUid": { "type": "string", "description": "UID da conta de acesso vinculada no Firebase Auth." },
+        "accessEnabled": { "type": "boolean", "description": "Ativa ou revoga imediatamente o acesso do revendedor." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "name", "contact", "email", "planId", "planNameSnapshot", "creditsBalance", "status", "expiresAt", "notes", "createdAt", "updatedAt"]
+    },
+    "ResellerMember": {
+      "title": "ResellerMember",
+      "description": "Vínculo RBAC mapeando o UID autenticado de um revendedor para um único ownerId e resellerId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "resellerId": { "type": "string" },
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["reseller"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "resellerId", "username", "email", "role", "active", "createdAt", "updatedAt"]
     }
   },
   "auth": {
@@ -550,6 +574,10 @@
     "/workspaces/{ownerId}/resellers/{resellerId}": {
       "schema": { "$ref": "#/entities/Reseller" },
       "description": "Revendedores vinculados aos planos e controle de saldo de créditos."
+    },
+    "/resellerMembers/{resellerUid}": {
+      "schema": { "$ref": "#/entities/ResellerMember" },
+      "description": "Controle de acesso RBAC das contas de revendedores (somente leitura própria ou pelo dono)."
     }
   }
 }

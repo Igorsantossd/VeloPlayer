@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Briefcase,
+  KeyRound,
   Minus,
   Pencil,
   Plus,
@@ -52,6 +53,9 @@ const EMPTY_RESELLER_DRAFT: ResellerDraft = {
   status: 'active',
   expiresAt: addDaysToIso(getTodayIso(), 30),
   notes: '',
+  accessUsername: '',
+  accessPassword: '',
+  accessEnabled: true,
 };
 
 function centsToInput(cents: number): string {
@@ -115,6 +119,7 @@ export function ResellersView({
         r.name.toLowerCase().includes(q) ||
         r.contact.toLowerCase().includes(q) ||
         r.email.toLowerCase().includes(q) ||
+        (r.accessUsername ?? '').toLowerCase().includes(q) ||
         r.planNameSnapshot.toLowerCase().includes(q)
       );
     });
@@ -150,6 +155,9 @@ export function ResellersView({
       status: item.status,
       expiresAt: item.expiresAt,
       notes: item.notes,
+      accessUsername: item.accessUsername ?? '',
+      accessPassword: '',
+      accessEnabled: item.accessEnabled !== false,
     });
     setErrorMsg('');
     setResellerModalOpen(true);
@@ -204,6 +212,8 @@ export function ResellersView({
         status: item.status === 'active' ? 'paused' : 'active',
         expiresAt: item.expiresAt,
         notes: item.notes,
+        accessUsername: item.accessUsername ?? '',
+        accessEnabled: item.accessEnabled !== false,
       });
       showNotice(item.status === 'active' ? 'Revendedor pausado.' : 'Revendedor reativado.');
     } catch (err) {
@@ -445,6 +455,11 @@ export function ResellersView({
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
                         <span className="text-sky-300/90 font-medium">{planName}</span>
+                        {item.accessUsername && (
+                          <span className="inline-flex items-center gap-1 font-mono text-emerald-300/90">
+                            <KeyRound className="w-3 h-3" />@{item.accessUsername}
+                          </span>
+                        )}
                         {item.contact && <span>{item.contact}</span>}
                         {item.email && <span className="font-mono">{item.email}</span>}
                         {item.expiresAt && (
@@ -452,6 +467,12 @@ export function ResellersView({
                             Vence {formatIsoPtBr(item.expiresAt)}
                           </span>
                         )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-slate-500">
+                        <span>Usados: {item.creditsUsed ?? 0}</span>
+                        <span className={(item.creditsDeletedLost ?? 0) > 0 ? 'text-amber-400/90' : ''}>
+                          Excluídos (sem estorno): {item.creditsDeletedLost ?? 0}
+                        </span>
                       </div>
                       {item.notes && (
                         <p className="text-xs text-slate-500 truncate max-w-2xl">{item.notes}</p>
@@ -772,6 +793,68 @@ export function ResellersView({
                   <option value="active">Ativo</option>
                   <option value="paused">Pausado</option>
                 </select>
+              </div>
+
+              <div className="sm:col-span-2 pt-3 border-t border-sky-400/15 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Acesso ao Portal do Revendedor
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={resellerDraft.accessEnabled !== false}
+                      onChange={(e) =>
+                        setResellerDraft({ ...resellerDraft, accessEnabled: e.target.checked })
+                      }
+                      className="rounded border-sky-400/30 bg-[#040914] accent-sky-500"
+                    />
+                    Login habilitado
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="res-user" className="block text-xs font-medium text-slate-300 mb-1">
+                      Usuário (login)
+                    </label>
+                    <input
+                      id="res-user"
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.RESELLER_USERNAME_MAX}
+                      value={resellerDraft.accessUsername ?? ''}
+                      onChange={(e) =>
+                        setResellerDraft({
+                          ...resellerDraft,
+                          accessUsername: e.target.value.replace(/\s+/g, '').toLowerCase(),
+                        })
+                      }
+                      placeholder="Ex.: revenda.centro"
+                      className="w-full min-h-[42px] bg-[#040914] border border-sky-400/20 rounded-xl px-3 text-sm font-mono text-white focus:outline-none focus:border-sky-400/60"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="res-pass" className="block text-xs font-medium text-slate-300 mb-1">
+                      {editingResellerId ? 'Nova senha (só p/ novo usuário)' : 'Senha (mín. 6 dígitos)'}
+                    </label>
+                    <input
+                      id="res-pass"
+                      type="password"
+                      minLength={6}
+                      value={resellerDraft.accessPassword ?? ''}
+                      onChange={(e) =>
+                        setResellerDraft({ ...resellerDraft, accessPassword: e.target.value })
+                      }
+                      placeholder={editingResellerId ? 'Deixe vazio para manter' : '••••••••'}
+                      className="w-full min-h-[42px] bg-[#040914] border border-sky-400/20 rounded-xl px-3 text-sm text-white focus:outline-none focus:border-sky-400/60"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-amber-300/85 leading-relaxed">
+                  Regra da carteira: cada MAC cadastrado pelo revendedor desconta 1 crédito. Se o
+                  MAC for excluído (pelo revendedor ou admin), o crédito não retorna à carteira.
+                </p>
               </div>
 
               <div className="sm:col-span-2">

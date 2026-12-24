@@ -5,6 +5,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  increment,
   limit,
   onSnapshot,
   query,
@@ -17,10 +18,13 @@ import {
 import {
   auth,
   createBranchAuthAccount,
+  createResellerAuthAccount,
   db,
   formatAuthError,
   handleFirestoreError,
+  normalizeResellerUsername,
   OperationType,
+  resolveResellerAuthEmail,
   sendAdminPasswordReset,
 } from '../lib/firebase';
 import { computeDeviceLookupHash } from '../lib/deviceIdentity';
@@ -54,6 +58,7 @@ import {
   type PixPaymentRecord,
   type PixPaymentStatus,
   type PlaylistOutput,
+  type ResellerMemberRecord,
   type ResellerPlanRecord,
   type ResellerRecord,
   type ResellerStatus,
@@ -109,6 +114,7 @@ export interface DeviceDraft {
   deviceKey: string;
   serverId: string;
   branchId?: string;
+  resellerId?: string;
   playlistUrl: string;
   status: DeviceStatus;
   expiresAt: string;
@@ -159,6 +165,9 @@ export interface ResellerDraft {
   status: ResellerStatus;
   expiresAt: string;
   notes: string;
+  accessUsername?: string;
+  accessPassword?: string;
+  accessEnabled?: boolean;
 }
 
 export interface PlaylistDraft {
@@ -307,6 +316,7 @@ function buildDeviceConfigPayload(
   status: DeviceStatus,
   expiresAt: string,
   branchId?: string,
+  resellerId?: string,
 ) {
   const resolved = resolveDeviceSyncUrls(branding, serverDns, playlistUrl, status, expiresAt);
   const rawPixApiBase = (branding.pixApiBaseUrl ?? '').trim();
@@ -316,6 +326,7 @@ function buildDeviceConfigPayload(
   const rawFirstBackdrop = (branding.firstAccessBackdropUrl ?? '').trim();
   const safeFirstBackdrop = isValidBackdropUrl(rawFirstBackdrop) ? rawFirstBackdrop : '';
   const cleanBranchId = (branchId ?? '').trim();
+  const cleanResellerId = (resellerId ?? '').trim();
   return {
     ownerId,
     appName: branding.appName,
@@ -328,6 +339,7 @@ function buildDeviceConfigPayload(
     disclaimerText: branding.disclaimerText,
     serverDns: resolved.serverDns,
     branchId: SCHEMA_PATTERNS.ID.test(cleanBranchId) ? cleanBranchId : '',
+    resellerId: SCHEMA_PATTERNS.ID.test(cleanResellerId) ? cleanResellerId : '',
     playlistUrl: resolved.playlistUrl,
     epgUrl: (branding.epgUrl ?? '').trim().slice(0, SCHEMA_LIMITS.EPG_URL_MAX),
     status,
@@ -400,6 +412,7 @@ export function useWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [branchMember, setBranchMember] = useState<BranchMemberRecord | null>(null);
+  const [resellerMember, setResellerMember] = useState<ResellerMemberRecord | null>(null);
   const [branchRoleLoading, setBranchRoleLoading] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [branding, setBranding] = useState<WorkspaceBranding | null>(null);
@@ -426,6 +439,7 @@ export function useWorkspace() {
       setUser(nextUser);
       if (!nextUser) {
         setBranchMember(null);
+        setResellerMember(null);
         setBranchRoleLoading(false);
         setAuthReady(true);
         setBranding(null);
@@ -449,18 +463,32 @@ export function useWorkspace() {
       setBranchRoleLoading(true);
       void (async () => {
         try {
-          const snap = await getDoc(doc(db, 'branchMembers', nextUser.uid));
+          const [branchSnap, resellerSnap] = await Promise.all([
+            getDoc(doc(db, 'branchMembers', nextUser.uid)).catch(() => null),
+            getDoc(doc(db, 'resellerMembers', nextUser.uid)).catch(() => null),
+          ]);
           if (!active) return;
-          if (snap.exists() && snap.data()?.role === 'branch') {
+          if (branchSnap && branchSnap.exists() && branchSnap.data()?.role === 'branch') {
             setBranchMember({
-              ...(snap.data() as Omit<BranchMemberRecord, 'uid'>),
+              ...(branchSnap.data() as Omit<BranchMemberRecord, 'uid'>),
               uid: nextUser.uid,
             });
           } else {
             setBranchMember(null);
           }
+          if (resellerSnap && resellerSnap.exists() && resellerSnap.data()?.role === 'reseller') {
+            setResellerMember({
+              ...(resellerSnap.data() as Omit<ResellerMemberRecord, 'uid'>),
+              uid: nextUser.uid,
+            });
+          } else {
+            setResellerMember(null);
+          }
         } catch {
-          if (active) setBranchMember(null);
+          if (active) {
+            setBranchMember(null);
+            setResellerMember(null);
+          }
         } finally {
           if (active) {
             setBranchRoleLoading(false);
@@ -477,7 +505,7 @@ export function useWorkspace() {
 
   const uid = user?.uid ?? null;
   const emailVerified = user?.emailVerified ?? false;
-  const isBranchSession = Boolean(branchMember);
+  const isBranchSession = Boolean(branchMember || resellerMember);
 
   useEffect(() => {
     if (!authReady || branchRoleLoading || !uid || !emailVerified || isBranchSession) return;
@@ -853,7 +881,11 @@ export function useWorkspace() {
     );
     if (!globalDns || !globalUrl) return;
     const pending = devices.filter(
-      (d) => d.branchId && !d.serverId && !d.playlistUrl && !syncedBranchDevicesRef.current.has(d.id),
+      (d) =>
+        (d.branchId || d.resellerId) &&
+        !d.serverId &&
+        !d.playlistUrl &&
+        !syncedBranchDevicesRef.current.has(d.id),
     );
     if (pending.length === 0) return;
 
@@ -878,6 +910,7 @@ export function useWorkspace() {
               device.status,
               device.expiresAt,
               device.branchId,
+              device.resellerId,
             ),
           );
         }
@@ -959,6 +992,7 @@ export function useWorkspace() {
               device.status,
               device.expiresAt,
               device.branchId,
+              device.resellerId,
             ),
           );
         }
@@ -1110,6 +1144,7 @@ export function useWorkspace() {
               device.status,
               device.expiresAt,
               device.branchId,
+              device.resellerId,
             ),
           );
           if (device.status === 'active' && daysUntilIso(device.expiresAt) >= 0) {
@@ -1211,6 +1246,7 @@ export function useWorkspace() {
               device.status,
               device.expiresAt,
               device.branchId,
+              device.resellerId,
             ),
           );
           pushedCount += 1;
@@ -1296,6 +1332,7 @@ export function useWorkspace() {
                   device.status,
                   device.expiresAt,
                   device.branchId,
+                  device.resellerId,
                 ),
               );
               updatedCount += 1;
@@ -1335,6 +1372,7 @@ export function useWorkspace() {
               device.status,
               device.expiresAt,
               device.branchId,
+              device.resellerId,
             ),
           );
         }
@@ -1373,6 +1411,8 @@ export function useWorkspace() {
       const serverDnsSnapshot = server ? server.dnsUrl : '';
       const rawBranchId = (draft.branchId ?? '').trim();
       const branchId = branches.some((b) => b.id === rawBranchId) ? rawBranchId : '';
+      const rawResellerId = (draft.resellerId ?? '').trim();
+      const resellerId = resellers.some((r) => r.id === rawResellerId) ? rawResellerId : '';
 
       const id = generateDocId('dev');
       const path = `workspaces/${uid}/devices/${id}`;
@@ -1387,6 +1427,7 @@ export function useWorkspace() {
           serverId,
           serverDnsSnapshot,
           branchId,
+          resellerId,
           playlistUrl,
           status: draft.status,
           expiresAt: draft.expiresAt,
@@ -1404,6 +1445,7 @@ export function useWorkspace() {
             draft.status,
             draft.expiresAt,
             branchId,
+            resellerId,
           ),
         );
         await batch.commit();
@@ -1411,7 +1453,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [uid, servers, branches, effectiveBranding],
+    [uid, servers, branches, resellers, effectiveBranding],
   );
 
   const updateDevice = useCallback(
@@ -1441,6 +1483,8 @@ export function useWorkspace() {
       const rawBranchId = (draft.branchId ?? '').trim();
       const branchId = branches.some((b) => b.id === rawBranchId) ? rawBranchId : '';
       const previous = devices.find((d) => d.id === deviceId);
+      const rawResellerId = (draft.resellerId ?? previous?.resellerId ?? '').trim();
+      const resellerId = resellers.some((r) => r.id === rawResellerId) ? rawResellerId : '';
 
       const path = `workspaces/${uid}/devices/${deviceId}`;
       try {
@@ -1453,6 +1497,7 @@ export function useWorkspace() {
           serverId,
           serverDnsSnapshot,
           branchId,
+          resellerId,
           playlistUrl,
           status: draft.status,
           expiresAt: draft.expiresAt,
@@ -1475,6 +1520,7 @@ export function useWorkspace() {
             draft.status,
             draft.expiresAt,
             branchId,
+            resellerId,
           ),
         );
         await batch.commit();
@@ -1482,7 +1528,7 @@ export function useWorkspace() {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid, servers, branches, devices, effectiveBranding],
+    [uid, servers, branches, resellers, devices, effectiveBranding],
   );
 
   const renewDevice = useCallback(
@@ -1510,6 +1556,7 @@ export function useWorkspace() {
             'active',
             nextExpiry,
             device.branchId,
+            device.resellerId,
           ),
         );
         await batch.commit();
@@ -1542,6 +1589,7 @@ export function useWorkspace() {
             nextStatus,
             device.expiresAt,
             device.branchId,
+            device.resellerId,
           ),
         );
         await batch.commit();
@@ -1564,13 +1612,20 @@ export function useWorkspace() {
           const hash = await computeDeviceLookupHash(target.macAddress, target.deviceKey);
           batch.delete(doc(db, 'devicePresence', hash));
           batch.delete(doc(db, 'deviceConfigs', hash));
+          // Regra estrita: MAC excluído NUNCA estorna crédito para a carteira do revendedor.
+          if (target.resellerId && resellers.some((r) => r.id === target.resellerId)) {
+            batch.update(doc(db, 'workspaces', uid, 'resellers', target.resellerId), {
+              creditsDeletedLost: increment(1),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
         await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [uid, devices],
+    [uid, devices, resellers],
   );
 
   const createPlaylist = useCallback(
@@ -1717,6 +1772,7 @@ export function useWorkspace() {
               device.status,
               device.expiresAt,
               device.branchId,
+              device.resellerId,
             ),
           );
         }
@@ -1909,6 +1965,7 @@ export function useWorkspace() {
                 'active',
                 nextExpiry,
                 targetDevice.branchId,
+                targetDevice.resellerId,
               ),
             );
           }
@@ -2108,6 +2165,7 @@ export function useWorkspace() {
                   'active',
                   nextExpiry,
                   matchedDevice.branchId,
+                  matchedDevice.resellerId,
                 ),
               );
             } else if (canAutoCreate) {
@@ -2614,10 +2672,39 @@ export function useWorkspace() {
       const status: ResellerStatus = draft.status === 'paused' ? 'paused' : 'active';
       const rawExp = (draft.expiresAt ?? '').trim();
       const expiresAt = SCHEMA_PATTERNS.DATE_ISO.test(rawExp) ? rawExp : '';
+
+      const rawAccessUser = (draft.accessUsername ?? '').trim();
+      const accessUsername = rawAccessUser
+        ? normalizeResellerUsername(rawAccessUser).slice(0, SCHEMA_LIMITS.RESELLER_USERNAME_MAX)
+        : '';
+      const accessPassword = draft.accessPassword ?? '';
+      const accessEnabled = draft.accessEnabled !== false;
+      const accessEmail = accessUsername
+        ? resolveResellerAuthEmail(accessUsername).slice(0, SCHEMA_LIMITS.ACCESS_EMAIL_MAX)
+        : '';
+
+      if (accessUsername && accessUsername.length < 3) {
+        throw new Error('O usuário de acesso deve ter pelo menos 3 caracteres.');
+      }
+      if (accessUsername && accessPassword.length < 6) {
+        throw new Error('Defina uma senha com pelo menos 6 caracteres para o revendedor.');
+      }
+
+      let accessUid = '';
+      if (accessUsername && accessPassword) {
+        try {
+          const created = await createResellerAuthAccount(accessUsername, accessPassword);
+          accessUid = created.uid;
+        } catch (err) {
+          throw new Error(formatAuthError(err));
+        }
+      }
+
       const id = generateDocId('res');
       const path = `workspaces/${uid}/resellers/${id}`;
       try {
-        await setDoc(doc(db, 'workspaces', uid, 'resellers', id), {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'workspaces', uid, 'resellers', id), {
           ownerId: uid,
           name,
           contact: draft.contact.trim().slice(0, SCHEMA_LIMITS.RESELLER_CONTACT_MAX),
@@ -2625,12 +2712,31 @@ export function useWorkspace() {
           planId,
           planNameSnapshot,
           creditsBalance,
+          creditsUsed: 0,
+          creditsDeletedLost: 0,
+          accessUsername,
+          accessEmail,
+          accessUid,
+          accessEnabled,
           status,
           expiresAt,
           notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (accessUid) {
+          batch.set(doc(db, 'resellerMembers', accessUid), {
+            ownerId: uid,
+            resellerId: id,
+            username: accessUsername,
+            email: accessEmail,
+            role: 'reseller',
+            active: status === 'active' && accessEnabled,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
@@ -2653,25 +2759,111 @@ export function useWorkspace() {
       const status: ResellerStatus = draft.status === 'paused' ? 'paused' : 'active';
       const rawExp = (draft.expiresAt ?? '').trim();
       const expiresAt = SCHEMA_PATTERNS.DATE_ISO.test(rawExp) ? rawExp : '';
+
+      const existing = resellers.find((r) => r.id === resellerId);
+      const prevUid = (existing?.accessUid ?? '').trim();
+      const prevUser = (existing?.accessUsername ?? '').trim();
+      const rawAccessUser = (draft.accessUsername ?? prevUser).trim();
+      const accessUsername = rawAccessUser
+        ? normalizeResellerUsername(rawAccessUser).slice(0, SCHEMA_LIMITS.RESELLER_USERNAME_MAX)
+        : '';
+      const accessPassword = draft.accessPassword ?? '';
+      const accessEnabled = draft.accessEnabled ?? existing?.accessEnabled ?? true;
+      const accessEmail = accessUsername
+        ? resolveResellerAuthEmail(accessUsername).slice(0, SCHEMA_LIMITS.ACCESS_EMAIL_MAX)
+        : '';
+
+      if (accessUsername && accessUsername.length < 3) {
+        throw new Error('O usuário de acesso deve ter pelo menos 3 caracteres.');
+      }
+
+      let accessUid = prevUid;
+      let createdNewUid = false;
+      const needsNewAccount = Boolean(
+        accessUsername &&
+          ((!prevUid && accessPassword) ||
+            (prevUid && accessUsername !== prevUser && accessPassword)),
+      );
+      if (!prevUid && accessUsername && accessPassword.length < 6) {
+        throw new Error('Defina uma senha com pelo menos 6 caracteres para criar o login.');
+      }
+      if (needsNewAccount) {
+        if (accessPassword.length < 6) {
+          throw new Error('A senha deve ter pelo menos 6 caracteres.');
+        }
+        try {
+          const created = await createResellerAuthAccount(accessUsername, accessPassword);
+          accessUid = created.uid;
+          createdNewUid = true;
+        } catch (err) {
+          throw new Error(formatAuthError(err));
+        }
+      }
+
       const path = `workspaces/${uid}/resellers/${resellerId}`;
       try {
-        await updateDoc(doc(db, 'workspaces', uid, 'resellers', resellerId), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'workspaces', uid, 'resellers', resellerId), {
           name,
           contact: draft.contact.trim().slice(0, SCHEMA_LIMITS.RESELLER_CONTACT_MAX),
           email: draft.email.trim().toLowerCase().slice(0, SCHEMA_LIMITS.ACCESS_EMAIL_MAX),
           planId,
           planNameSnapshot,
           creditsBalance,
+          accessUsername,
+          accessEmail,
+          accessUid,
+          accessEnabled,
           status,
           expiresAt,
           notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
           updatedAt: serverTimestamp(),
         });
+
+        const memberActive = status === 'active' && accessEnabled;
+        if (createdNewUid && accessUid) {
+          batch.set(doc(db, 'resellerMembers', accessUid), {
+            ownerId: uid,
+            resellerId,
+            username: accessUsername,
+            email: accessEmail,
+            role: 'reseller',
+            active: memberActive,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (prevUid && prevUid !== accessUid) {
+            batch.delete(doc(db, 'resellerMembers', prevUid));
+          }
+        } else if (accessUid && accessUsername) {
+          const memberRef = doc(db, 'resellerMembers', accessUid);
+          const memberSnap = await getDoc(memberRef);
+          if (memberSnap.exists()) {
+            batch.update(memberRef, {
+              username: accessUsername,
+              email: accessEmail,
+              active: memberActive,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(memberRef, {
+              ownerId: uid,
+              resellerId,
+              username: accessUsername,
+              email: accessEmail,
+              role: 'reseller',
+              active: memberActive,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid, resellerPlans],
+    [uid, resellerPlans, resellers],
   );
 
   const adjustResellerCredits = useCallback(
@@ -2695,13 +2887,19 @@ export function useWorkspace() {
     async (resellerId: string) => {
       if (!uid) throw new Error('Faça login para remover revendedores.');
       const path = `workspaces/${uid}/resellers/${resellerId}`;
+      const target = resellers.find((r) => r.id === resellerId);
       try {
-        await deleteDoc(doc(db, 'workspaces', uid, 'resellers', resellerId));
+        const batch = writeBatch(db);
+        if (target?.accessUid) {
+          batch.delete(doc(db, 'resellerMembers', target.accessUid));
+        }
+        batch.delete(doc(db, 'workspaces', uid, 'resellers', resellerId));
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [uid],
+    [uid, resellers],
   );
 
   return {
@@ -2709,6 +2907,7 @@ export function useWorkspace() {
     user,
     emailVerified,
     branchMember,
+    resellerMember,
     branchRoleLoading,
     loadingData,
     branding: effectiveBranding,

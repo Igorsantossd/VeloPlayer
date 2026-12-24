@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Building2, Check, Copy, LogIn, MonitorPlay, ShieldCheck, UserCheck } from 'lucide-react';
+import { Briefcase, Building2, Check, Copy, LogIn, MonitorPlay, ShieldCheck, UserCheck } from 'lucide-react';
 import {
   formatAuthError,
   loginAdminAccount,
+  resolveResellerAuthEmail,
   sendAdminPasswordReset,
 } from '../lib/firebase';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
@@ -17,7 +18,7 @@ interface AuthGateProps {
 }
 
 type AuthMode = 'login' | 'reset';
-type AccessRoleTab = 'admin' | 'branch';
+type AccessRoleTab = 'admin' | 'branch' | 'reseller';
 
 export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>('login');
@@ -54,10 +55,26 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
 
     setSubmitting(true);
     try {
+      const authEmail =
+        roleTab === 'reseller' ? resolveResellerAuthEmail(email) : email.trim();
+      if (!authEmail) {
+        setError(
+          roleTab === 'reseller'
+            ? 'Informe um usuário ou e-mail válido.'
+            : 'Informe um endereço de e-mail válido.',
+        );
+        return;
+      }
       if (mode === 'login') {
-        await loginAdminAccount(email, password);
+        await loginAdminAccount(authEmail, password);
       } else {
-        await sendAdminPasswordReset(email);
+        if (!email.includes('@')) {
+          setError(
+            'Contas com usuário curto devem ter a senha redefinida pelo administrador.',
+          );
+          return;
+        }
+        await sendAdminPasswordReset(authEmail);
         setNotice('Link de redefinição de senha enviado para o seu e-mail.');
       }
     } catch (err) {
@@ -69,7 +86,7 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
 
   const roleToggle = (
     <div
-      className="grid grid-cols-2 gap-1 p-1 bg-[#040914]/90 border border-sky-400/15 rounded-xl"
+      className="grid grid-cols-3 gap-1 p-1 bg-[#040914]/90 border border-sky-400/15 rounded-xl"
       role="tablist"
       aria-label="Tipo de acesso"
     >
@@ -81,14 +98,14 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
           setRoleTab('admin');
           setError('');
         }}
-        className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold vp-smooth cursor-pointer ${
+        className={`min-h-[38px] inline-flex items-center justify-center gap-1 rounded-lg text-[11px] sm:text-xs font-semibold vp-smooth cursor-pointer px-1.5 ${
           roleTab === 'admin'
             ? 'bg-sky-500/20 text-white border border-sky-400/40'
             : 'text-slate-400 hover:text-slate-200 border border-transparent'
         }`}
       >
         <UserCheck className="w-3.5 h-3.5 shrink-0" />
-        Administrador
+        <span className="truncate">Admin</span>
       </button>
       <button
         type="button"
@@ -98,14 +115,31 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
           setRoleTab('branch');
           setError('');
         }}
-        className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold vp-smooth cursor-pointer ${
+        className={`min-h-[38px] inline-flex items-center justify-center gap-1 rounded-lg text-[11px] sm:text-xs font-semibold vp-smooth cursor-pointer px-1.5 ${
           roleTab === 'branch'
             ? 'bg-sky-500/20 text-white border border-sky-400/40'
             : 'text-slate-400 hover:text-slate-200 border border-transparent'
         }`}
       >
         <Building2 className="w-3.5 h-3.5 shrink-0" />
-        Filial
+        <span className="truncate">Filial</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={roleTab === 'reseller'}
+        onClick={() => {
+          setRoleTab('reseller');
+          setError('');
+        }}
+        className={`min-h-[38px] inline-flex items-center justify-center gap-1 rounded-lg text-[11px] sm:text-xs font-semibold vp-smooth cursor-pointer px-1.5 ${
+          roleTab === 'reseller'
+            ? 'bg-sky-500/20 text-white border border-sky-400/40'
+            : 'text-slate-400 hover:text-slate-200 border border-transparent'
+        }`}
+      >
+        <Briefcase className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">Revenda</span>
       </button>
     </div>
   );
@@ -147,12 +181,18 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
             <BrandLogo appName="VeloPlayer Admin" accentPrimary={accent.primary} size="lg" />
             <div>
               <h1 className="font-display text-xl font-bold text-white tracking-tight">
-                {roleTab === 'branch' ? 'Portal da Filial' : 'VeloPlayer Admin'}
+                {roleTab === 'branch'
+                  ? 'Portal da Filial'
+                  : roleTab === 'reseller'
+                    ? 'Portal do Revendedor'
+                    : 'VeloPlayer Admin'}
               </h1>
               <p className="text-xs text-slate-300/90 mt-1">
                 {roleTab === 'branch'
                   ? 'Acesse os dispositivos exclusivos da sua unidade.'
-                  : 'Gerencie dispositivos, filiais, DNS e atualizações.'}
+                  : roleTab === 'reseller'
+                    ? 'Gerencie seus MACs e créditos de revenda.'
+                    : 'Gerencie dispositivos, filiais, revenda e atualizações.'}
               </p>
             </div>
           </div>
@@ -162,16 +202,26 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
           <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
               <label htmlFor="admin-apk-email" className="block text-xs font-medium text-slate-300 mb-1">
-                {roleTab === 'branch' ? 'E-mail da filial' : 'E-mail do administrador'}
+                {roleTab === 'branch'
+                  ? 'E-mail da filial'
+                  : roleTab === 'reseller'
+                    ? 'Usuário ou e-mail'
+                    : 'E-mail do administrador'}
               </label>
               <input
                 id="admin-apk-email"
-                type="email"
+                type={roleTab === 'reseller' ? 'text' : 'email'}
                 required
-                autoComplete="email"
+                autoComplete={roleTab === 'reseller' ? 'username' : 'email'}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={roleTab === 'branch' ? 'filial@seudominio.com' : 'admin@seudominio.com'}
+                placeholder={
+                  roleTab === 'branch'
+                    ? 'filial@seudominio.com'
+                    : roleTab === 'reseller'
+                      ? 'ex.: revenda.centro'
+                      : 'admin@seudominio.com'
+                }
                 className="w-full min-h-[44px] bg-[#040914]/95 border border-sky-400/20 focus:border-sky-400/60 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none vp-smooth"
               />
             </div>
@@ -222,7 +272,9 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
                   ? 'Enviar link de recuperação'
                   : roleTab === 'branch'
                     ? 'Entrar na filial'
-                    : 'Entrar no painel'}
+                    : roleTab === 'reseller'
+                      ? 'Entrar na revenda'
+                      : 'Entrar no painel'}
             </button>
 
             {mode === 'login' ? (
@@ -366,12 +418,18 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
             <div className="vp-glass-elevated vp-corner-frame rounded-2xl p-5 sm:p-6 md:p-7 space-y-5 w-full max-w-md mx-auto lg:mr-0 lg:ml-auto">
               <div>
                 <h2 className="font-display text-lg font-semibold text-white">
-                  {roleTab === 'branch' ? 'Portal da Filial' : 'Painel Administrativo'}
+                  {roleTab === 'branch'
+                    ? 'Portal da Filial'
+                    : roleTab === 'reseller'
+                      ? 'Portal do Revendedor'
+                      : 'Painel Administrativo'}
                 </h2>
                 <p className="text-sm text-slate-400 mt-1">
                   {roleTab === 'branch'
                     ? 'Entre com o e-mail e a senha cadastrados pelo administrador.'
-                    : 'Acesso exclusivo para administradores cadastrados.'}
+                    : roleTab === 'reseller'
+                      ? 'Entre com seu usuário e senha de revendedor.'
+                      : 'Acesso exclusivo para administradores cadastrados.'}
                 </p>
               </div>
 
@@ -380,16 +438,26 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
               <form onSubmit={handleSubmit} className="space-y-3.5">
                 <div>
                   <label htmlFor="admin-email" className="block text-xs font-medium text-slate-300 mb-1">
-                    {roleTab === 'branch' ? 'E-mail da filial' : 'Usuário (e-mail)'}
+                    {roleTab === 'branch'
+                      ? 'E-mail da filial'
+                      : roleTab === 'reseller'
+                        ? 'Usuário ou e-mail'
+                        : 'Usuário (e-mail)'}
                   </label>
                   <input
                     id="admin-email"
-                    type="email"
+                    type={roleTab === 'reseller' ? 'text' : 'email'}
                     required
-                    autoComplete="email"
+                    autoComplete={roleTab === 'reseller' ? 'username' : 'email'}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder={roleTab === 'branch' ? 'filial@seudominio.com' : 'admin@seudominio.com'}
+                    placeholder={
+                      roleTab === 'branch'
+                        ? 'filial@seudominio.com'
+                        : roleTab === 'reseller'
+                          ? 'ex.: revenda.centro'
+                          : 'admin@seudominio.com'
+                    }
                     className="w-full min-h-[44px] bg-[#040914]/95 border border-sky-400/20 focus:border-sky-400/60 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none vp-smooth"
                   />
                 </div>
@@ -440,7 +508,9 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
                       ? 'Enviar link de recuperação'
                       : roleTab === 'branch'
                         ? 'Entrar na filial'
-                        : 'Entrar no painel'}
+                        : roleTab === 'reseller'
+                          ? 'Entrar na revenda'
+                          : 'Entrar no painel'}
                 </button>
 
                 {mode === 'login' ? (

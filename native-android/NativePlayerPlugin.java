@@ -22,9 +22,12 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -93,6 +96,66 @@ public class NativePlayerPlugin extends Plugin {
         }
     }
 
+    private String formatMacBytes(byte[] macBytes) {
+        if (macBytes == null || macBytes.length != 6) {
+            return "";
+        }
+        boolean allZero = true;
+        for (byte b : macBytes) {
+            if (b != 0) {
+                allZero = false;
+                break;
+            }
+        }
+        if (allZero) {
+            return "";
+        }
+        String formatted = String.format(
+                Locale.US,
+                "%02X:%02X:%02X:%02X:%02X:%02X",
+                macBytes[0] & 0xFF,
+                macBytes[1] & 0xFF,
+                macBytes[2] & 0xFF,
+                macBytes[3] & 0xFF,
+                macBytes[4] & 0xFF,
+                macBytes[5] & 0xFF
+        );
+        // Reject Android 6+ privacy placeholder MAC
+        if ("02:00:00:00:00:00".equals(formatted) || "FF:FF:FF:FF:FF:FF".equals(formatted)) {
+            return "";
+        }
+        return formatted;
+    }
+
+    private String readRealHardwareMacAddress() {
+        try {
+            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+            String[] preferred = new String[]{"wlan0", "eth0", "eth1"};
+            for (String name : preferred) {
+                for (NetworkInterface nif : interfaces) {
+                    if (nif.getName() != null && nif.getName().equalsIgnoreCase(name)) {
+                        String mac = formatMacBytes(nif.getHardwareAddress());
+                        if (!mac.isEmpty()) {
+                            return mac;
+                        }
+                    }
+                }
+            }
+            for (NetworkInterface nif : interfaces) {
+                if (nif.isLoopback() || nif.isVirtual()) {
+                    continue;
+                }
+                String mac = formatMacBytes(nif.getHardwareAddress());
+                if (!mac.isEmpty()) {
+                    return mac;
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through to ANDROID_ID deterministic identity
+        }
+        return "";
+    }
+
     @PluginMethod
     public void getDeviceIdentity(PluginCall call) {
         try {
@@ -104,44 +167,63 @@ public class NativePlayerPlugin extends Plugin {
                 androidId = "";
             }
             androidId = androidId.trim().toLowerCase(Locale.US);
+            boolean hasValidAndroidId = !androidId.isEmpty() && !"9774d56d682e549c".equals(androidId);
 
-            // Guard against blank or legacy emulator sentinel values
-            if (androidId.isEmpty() || "9774d56d682e549c".equals(androidId)) {
+            String hardwareMac = readRealHardwareMacAddress();
+            String macAddress;
+            String deviceKey;
+            String source;
+
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+
+            if (!hardwareMac.isEmpty()) {
+                macAddress = hardwareMac;
+                source = "hardware_mac";
+                String seed = "veloplayer:hwkey:" + hardwareMac + ":" + (hasValidAndroidId ? androidId : Build.MODEL);
+                byte[] keyHash = digest.digest(seed.getBytes(StandardCharsets.UTF_8));
+                long keySeed = ((long) (keyHash[0] & 0xFF) << 24)
+                        | ((long) (keyHash[1] & 0xFF) << 16)
+                        | ((long) (keyHash[2] & 0xFF) << 8)
+                        | ((long) (keyHash[3] & 0xFF));
+                long numericKey = (keySeed & 0x7FFFFFFFL) % 900000L + 100000L;
+                deviceKey = String.format(Locale.US, "%06d", numericKey);
+            } else if (hasValidAndroidId) {
+                // Deterministic SSAID hash preserving existing registered Android 10+ devices
+                byte[] hash = digest.digest(("veloplayer:ssaid:" + androidId).getBytes(StandardCharsets.UTF_8));
+                int b0 = (hash[0] & 0xFE) | 0x02;
+                macAddress = String.format(
+                        Locale.US,
+                        "%02X:%02X:%02X:%02X:%02X:%02X",
+                        b0,
+                        hash[1] & 0xFF,
+                        hash[2] & 0xFF,
+                        hash[3] & 0xFF,
+                        hash[4] & 0xFF,
+                        hash[5] & 0xFF
+                );
+                long keySeed = ((long) (hash[6] & 0xFF) << 24)
+                        | ((long) (hash[7] & 0xFF) << 16)
+                        | ((long) (hash[8] & 0xFF) << 8)
+                        | ((long) (hash[9] & 0xFF));
+                long numericKey = (keySeed & 0x7FFFFFFFL) % 900000L + 100000L;
+                deviceKey = String.format(Locale.US, "%06d", numericKey);
+                source = "android_id";
+            } else {
                 JSObject unavailable = new JSObject();
                 unavailable.put("available", false);
                 call.resolve(unavailable);
                 return;
             }
 
-            // Deterministically hash ANDROID_ID (SSAID) into a unique, locally-administered MAC + 6-digit Key.
-            // ANDROID_ID persists across uninstall/reinstall on Android 8+ when signed with the same keystore.
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(("veloplayer:ssaid:" + androidId).getBytes(StandardCharsets.UTF_8));
-
-            int b0 = (hash[0] & 0xFE) | 0x02; // valid unicast, locally-administered MAC byte
-            String macAddress = String.format(
-                    Locale.US,
-                    "%02X:%02X:%02X:%02X:%02X:%02X",
-                    b0,
-                    hash[1] & 0xFF,
-                    hash[2] & 0xFF,
-                    hash[3] & 0xFF,
-                    hash[4] & 0xFF,
-                    hash[5] & 0xFF
-            );
-
-            long keySeed = ((long) (hash[6] & 0xFF) << 24)
-                    | ((long) (hash[7] & 0xFF) << 16)
-                    | ((long) (hash[8] & 0xFF) << 8)
-                    | ((long) (hash[9] & 0xFF));
-            long numericKey = (keySeed & 0x7FFFFFFFL) % 900000L + 100000L;
-            String deviceKey = String.format(Locale.US, "%06d", numericKey);
-
+            String deviceModel = (Build.MANUFACTURER != null ? Build.MANUFACTURER + " " : "")
+                    + (Build.MODEL != null ? Build.MODEL : "Android");
             JSObject result = new JSObject();
             result.put("available", true);
             result.put("macAddress", macAddress);
             result.put("deviceKey", deviceKey);
-            result.put("source", "android_id");
+            result.put("source", source);
+            result.put("osVersion", "Android " + (Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : ""));
+            result.put("deviceModel", deviceModel.trim());
             result.put("persistent", true);
             call.resolve(result);
         } catch (Exception ex) {
