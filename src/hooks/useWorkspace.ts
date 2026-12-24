@@ -14,7 +14,15 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  createBranchAuthAccount,
+  db,
+  formatAuthError,
+  handleFirestoreError,
+  OperationType,
+  sendAdminPasswordReset,
+} from '../lib/firebase';
 import { computeDeviceLookupHash } from '../lib/deviceIdentity';
 import { fetchDevicesPresence } from '../lib/deviceSync';
 import {
@@ -30,6 +38,7 @@ import {
   SCHEMA_LIMITS,
   SCHEMA_PATTERNS,
   type AccentKey,
+  type BranchMemberRecord,
   type BranchRecord,
   type BranchStatus,
   type ClientDevice,
@@ -45,6 +54,9 @@ import {
   type PixPaymentRecord,
   type PixPaymentStatus,
   type PlaylistOutput,
+  type ResellerPlanRecord,
+  type ResellerRecord,
+  type ResellerStatus,
   type SavedPlaylist,
   type ServerProfile,
   type ServerStatus,
@@ -81,6 +93,7 @@ export interface BrandingDraft {
   announcementTitle: string;
   announcementBody: string;
   announcementActive: boolean;
+  christianThemeEnabled: boolean;
 }
 
 export interface ServerDraft {
@@ -111,6 +124,11 @@ export interface BranchDraft {
   status: BranchStatus;
   maxDevices: number;
   notes: string;
+  accessEmail?: string;
+  accessPassword?: string;
+  accessEnabled?: boolean;
+  canAddDevices?: boolean;
+  canToggleDevices?: boolean;
 }
 
 export interface IpRuleDraft {
@@ -119,6 +137,27 @@ export interface IpRuleDraft {
   value: string;
   action: IpRuleAction;
   enabled: boolean;
+  notes: string;
+}
+
+export interface ResellerPlanDraft {
+  name: string;
+  credits: number;
+  priceCents: number;
+  durationDays: number;
+  maxDevices: number;
+  status: ResellerStatus;
+  notes: string;
+}
+
+export interface ResellerDraft {
+  name: string;
+  contact: string;
+  email: string;
+  planId: string;
+  creditsBalance: number;
+  status: ResellerStatus;
+  expiresAt: string;
   notes: string;
 }
 
@@ -261,11 +300,13 @@ function buildDeviceConfigPayload(
     | 'pixMonthlyDays'
     | 'pixApiBaseUrl'
     | 'firstAccessBackdropUrl'
+    | 'christianThemeEnabled'
   >,
   serverDns: string,
   playlistUrl: string,
   status: DeviceStatus,
   expiresAt: string,
+  branchId?: string,
 ) {
   const resolved = resolveDeviceSyncUrls(branding, serverDns, playlistUrl, status, expiresAt);
   const rawPixApiBase = (branding.pixApiBaseUrl ?? '').trim();
@@ -274,6 +315,7 @@ function buildDeviceConfigPayload(
     : '';
   const rawFirstBackdrop = (branding.firstAccessBackdropUrl ?? '').trim();
   const safeFirstBackdrop = isValidBackdropUrl(rawFirstBackdrop) ? rawFirstBackdrop : '';
+  const cleanBranchId = (branchId ?? '').trim();
   return {
     ownerId,
     appName: branding.appName,
@@ -285,6 +327,7 @@ function buildDeviceConfigPayload(
     supportContact: branding.supportContact,
     disclaimerText: branding.disclaimerText,
     serverDns: resolved.serverDns,
+    branchId: SCHEMA_PATTERNS.ID.test(cleanBranchId) ? cleanBranchId : '',
     playlistUrl: resolved.playlistUrl,
     epgUrl: (branding.epgUrl ?? '').trim().slice(0, SCHEMA_LIMITS.EPG_URL_MAX),
     status,
@@ -307,6 +350,7 @@ function buildDeviceConfigPayload(
     ),
     pixMonthlyDays: Math.max(1, Math.min(3650, Math.trunc(branding.pixMonthlyDays ?? 30))),
     pixApiBaseUrl: safePixApiBase,
+    christianThemeEnabled: Boolean(branding.christianThemeEnabled),
     updatedAt: serverTimestamp(),
   };
 }
@@ -324,6 +368,7 @@ function buildPublicPixOfferPayload(
     | 'pixMonthlyDays'
     | 'pixApiBaseUrl'
     | 'firstAccessBackdropUrl'
+    | 'christianThemeEnabled'
   >,
 ) {
   const rawPixApiBase = (branding.pixApiBaseUrl ?? '').trim();
@@ -346,6 +391,7 @@ function buildPublicPixOfferPayload(
     pixMonthlyDays: Math.max(1, Math.min(3650, Math.trunc(branding.pixMonthlyDays ?? 30))),
     pixApiBaseUrl: safePixApiBase,
     firstAccessBackdropUrl: safeFirstBackdrop,
+    christianThemeEnabled: Boolean(branding.christianThemeEnabled),
     updatedAt: serverTimestamp(),
   };
 }
@@ -353,6 +399,8 @@ function buildPublicPixOfferPayload(
 export function useWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [branchMember, setBranchMember] = useState<BranchMemberRecord | null>(null);
+  const [branchRoleLoading, setBranchRoleLoading] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [branding, setBranding] = useState<WorkspaceBranding | null>(null);
   const [servers, setServers] = useState<ServerProfile[]>([]);
@@ -361,6 +409,8 @@ export function useWorkspace() {
   const [branches, setBranches] = useState<BranchRecord[]>([]);
   const [ipRules, setIpRules] = useState<IpRuleRecord[]>([]);
   const [accessLogs, setAccessLogs] = useState<DeviceAccessLogRecord[]>([]);
+  const [resellerPlans, setResellerPlans] = useState<ResellerPlanRecord[]>([]);
+  const [resellers, setResellers] = useState<ResellerRecord[]>([]);
   const [mercadoPagoConfig, setMercadoPagoConfig] = useState<MercadoPagoConfig | null>(null);
   const [pixPayments, setPixPayments] = useState<PixPaymentRecord[]>([]);
   const [clientPixRequests, setClientPixRequests] = useState<ClientPixRequestRecord[]>([]);
@@ -368,12 +418,16 @@ export function useWorkspace() {
   const [loadingPresence, setLoadingPresence] = useState(false);
   const checkingPixRef = useRef<Set<string>>(new Set());
   const checkingClientReqRef = useRef<Set<string>>(new Set());
+  const syncedBranchDevicesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    let active = true;
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
-      setAuthReady(true);
       if (!nextUser) {
+        setBranchMember(null);
+        setBranchRoleLoading(false);
+        setAuthReady(true);
         setBranding(null);
         setServers([]);
         setDevices([]);
@@ -381,21 +435,52 @@ export function useWorkspace() {
         setBranches([]);
         setIpRules([]);
         setAccessLogs([]);
+        setResellerPlans([]);
+        setResellers([]);
         setMercadoPagoConfig(null);
         setPixPayments([]);
         setClientPixRequests([]);
         setPresenceMap(new Map());
         setLoadingData(false);
+        syncedBranchDevicesRef.current.clear();
+        return;
       }
+
+      setBranchRoleLoading(true);
+      void (async () => {
+        try {
+          const snap = await getDoc(doc(db, 'branchMembers', nextUser.uid));
+          if (!active) return;
+          if (snap.exists() && snap.data()?.role === 'branch') {
+            setBranchMember({
+              ...(snap.data() as Omit<BranchMemberRecord, 'uid'>),
+              uid: nextUser.uid,
+            });
+          } else {
+            setBranchMember(null);
+          }
+        } catch {
+          if (active) setBranchMember(null);
+        } finally {
+          if (active) {
+            setBranchRoleLoading(false);
+            setAuthReady(true);
+          }
+        }
+      })();
     });
-    return unsub;
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const uid = user?.uid ?? null;
   const emailVerified = user?.emailVerified ?? false;
+  const isBranchSession = Boolean(branchMember);
 
   useEffect(() => {
-    if (!authReady || !uid || !emailVerified) return;
+    if (!authReady || branchRoleLoading || !uid || !emailVerified || isBranchSession) return;
 
     let cancelled = false;
     setLoadingData(true);
@@ -615,6 +700,44 @@ export function useWorkspace() {
       (error) => handleFirestoreError(error, OperationType.LIST, accessLogsPath),
     );
 
+    const resellerPlansPath = `workspaces/${uid}/resellerPlans`;
+    const resellerPlansQuery = query(
+      collection(db, resellerPlansPath),
+      where('ownerId', '==', uid),
+      limit(100),
+    );
+    const unsubResellerPlans = onSnapshot(
+      resellerPlansQuery,
+      (snapshot) => {
+        const list: ResellerPlanRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as Omit<ResellerPlanRecord, 'id'>),
+          id: d.id,
+        }));
+        list.sort((a, b) => a.priceCents - b.priceCents || a.name.localeCompare(b.name, 'pt-BR'));
+        setResellerPlans(list);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, resellerPlansPath),
+    );
+
+    const resellersPath = `workspaces/${uid}/resellers`;
+    const resellersQuery = query(
+      collection(db, resellersPath),
+      where('ownerId', '==', uid),
+      limit(200),
+    );
+    const unsubResellers = onSnapshot(
+      resellersQuery,
+      (snapshot) => {
+        const list: ResellerRecord[] = snapshot.docs.map((d) => ({
+          ...(d.data() as Omit<ResellerRecord, 'id'>),
+          id: d.id,
+        }));
+        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+        setResellers(list);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, resellersPath),
+    );
+
     return () => {
       cancelled = true;
       unsubServers();
@@ -623,10 +746,12 @@ export function useWorkspace() {
       unsubBranches();
       unsubIpRules();
       unsubAccessLogs();
+      unsubResellerPlans();
+      unsubResellers();
       unsubPix();
       unsubClientReq();
     };
-  }, [authReady, uid, emailVerified]);
+  }, [authReady, branchRoleLoading, uid, emailVerified, isBranchSession]);
 
   const effectiveMercadoPago: MercadoPagoConfig = mercadoPagoConfig ?? {
     ownerId: uid ?? 'local',
@@ -640,7 +765,7 @@ export function useWorkspace() {
   // Keep public non-secret offer synced once both branding and Mercado Pago config are loaded
   const publicOfferSyncedRef = useRef<string>('');
   useEffect(() => {
-    if (!uid || !emailVerified || !branding || !mercadoPagoConfig) return;
+    if (!uid || !emailVerified || isBranchSession || !branding || !mercadoPagoConfig) return;
     const isEnabled = Boolean(mercadoPagoConfig.enabled && mercadoPagoConfig.accessToken.trim());
     const signature = [
       uid,
@@ -653,6 +778,7 @@ export function useWorkspace() {
       mercadoPagoConfig.monthlyDays,
       defaultPixApiBase,
       branding.firstAccessBackdropUrl ?? '',
+      branding.christianThemeEnabled ? '1' : '0',
     ].join('|');
     if (publicOfferSyncedRef.current === signature) return;
     publicOfferSyncedRef.current = signature;
@@ -668,6 +794,7 @@ export function useWorkspace() {
         pixMonthlyDays: mercadoPagoConfig.monthlyDays || 30,
         pixApiBaseUrl: defaultPixApiBase.slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX),
         firstAccessBackdropUrl: branding.firstAccessBackdropUrl ?? '',
+        christianThemeEnabled: Boolean(branding.christianThemeEnabled),
       }),
     ).catch(() => {
       // Non-fatal background sync
@@ -689,7 +816,7 @@ export function useWorkspace() {
   };
 
   const refreshPresence = useCallback(async () => {
-    if (!uid || !emailVerified || devices.length === 0) {
+    if (!uid || !emailVerified || isBranchSession || devices.length === 0) {
       setPresenceMap(new Map());
       return;
     }
@@ -700,11 +827,11 @@ export function useWorkspace() {
     } finally {
       setLoadingPresence(false);
     }
-  }, [uid, emailVerified, devices]);
+  }, [uid, emailVerified, isBranchSession, devices]);
 
   // Fetch presence once devices load and refresh every 60s while tab is visible
   useEffect(() => {
-    if (!uid || !emailVerified || devices.length === 0) return;
+    if (!uid || !emailVerified || isBranchSession || devices.length === 0) return;
     void refreshPresence();
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -712,7 +839,54 @@ export function useWorkspace() {
       }
     }, 60000);
     return () => window.clearInterval(timer);
-  }, [uid, emailVerified, devices, refreshPresence]);
+  }, [uid, emailVerified, isBranchSession, devices, refreshPresence]);
+
+  // Auto-fill global DNS/playlist URL onto devices created by branch operators (who cannot read globalListPass)
+  useEffect(() => {
+    if (!uid || !emailVerified || isBranchSession) return;
+    const globalDns = (effectiveBranding.globalDnsUrl ?? '').trim().replace(/\/+$/, '');
+    const globalUrl = buildGlobalM3uUrl(
+      globalDns,
+      effectiveBranding.globalListUser ?? '',
+      effectiveBranding.globalListPass ?? '',
+      effectiveBranding.globalOutput ?? 'm3u8',
+    );
+    if (!globalDns || !globalUrl) return;
+    const pending = devices.filter(
+      (d) => d.branchId && !d.serverId && !d.playlistUrl && !syncedBranchDevicesRef.current.has(d.id),
+    );
+    if (pending.length === 0) return;
+
+    void (async () => {
+      try {
+        const batch = writeBatch(db);
+        for (const device of pending.slice(0, 25)) {
+          syncedBranchDevicesRef.current.add(device.id);
+          batch.update(doc(db, 'workspaces', uid, 'devices', device.id), {
+            serverDnsSnapshot: globalDns,
+            playlistUrl: globalUrl,
+            updatedAt: serverTimestamp(),
+          });
+          const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+          batch.set(
+            doc(db, 'deviceConfigs', hash),
+            buildDeviceConfigPayload(
+              uid,
+              effectiveBranding,
+              globalDns,
+              globalUrl,
+              device.status,
+              device.expiresAt,
+              device.branchId,
+            ),
+          );
+        }
+        await batch.commit();
+      } catch {
+        // Non-fatal background sync
+      }
+    })();
+  }, [uid, emailVerified, isBranchSession, devices, effectiveBranding]);
 
   const saveBranding = useCallback(
     async (draft: BrandingDraft) => {
@@ -753,6 +927,7 @@ export function useWorkspace() {
             .trim()
             .slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX),
           announcementActive: Boolean(draft.announcementActive),
+          christianThemeEnabled: Boolean(draft.christianThemeEnabled),
           updatedAt: serverTimestamp(),
         };
 
@@ -783,6 +958,7 @@ export function useWorkspace() {
               device.playlistUrl,
               device.status,
               device.expiresAt,
+              device.branchId,
             ),
           );
         }
@@ -808,6 +984,7 @@ export function useWorkspace() {
           announcementTitle: payload.announcementTitle,
           announcementBody: payload.announcementBody,
           announcementActive: payload.announcementActive,
+          christianThemeEnabled: payload.christianThemeEnabled,
           createdAt: prev?.createdAt,
           updatedAt: prev?.updatedAt,
         }));
@@ -932,6 +1109,7 @@ export function useWorkspace() {
               nextUrl,
               device.status,
               device.expiresAt,
+              device.branchId,
             ),
           );
           if (device.status === 'active' && daysUntilIso(device.expiresAt) >= 0) {
@@ -1032,6 +1210,7 @@ export function useWorkspace() {
               device.playlistUrl,
               device.status,
               device.expiresAt,
+              device.branchId,
             ),
           );
           pushedCount += 1;
@@ -1116,6 +1295,7 @@ export function useWorkspace() {
                   device.playlistUrl,
                   device.status,
                   device.expiresAt,
+                  device.branchId,
                 ),
               );
               updatedCount += 1;
@@ -1154,6 +1334,7 @@ export function useWorkspace() {
               device.playlistUrl,
               device.status,
               device.expiresAt,
+              device.branchId,
             ),
           );
         }
@@ -1222,6 +1403,7 @@ export function useWorkspace() {
             playlistUrl,
             draft.status,
             draft.expiresAt,
+            branchId,
           ),
         );
         await batch.commit();
@@ -1292,6 +1474,7 @@ export function useWorkspace() {
             playlistUrl,
             draft.status,
             draft.expiresAt,
+            branchId,
           ),
         );
         await batch.commit();
@@ -1326,6 +1509,7 @@ export function useWorkspace() {
             device.playlistUrl,
             'active',
             nextExpiry,
+            device.branchId,
           ),
         );
         await batch.commit();
@@ -1357,6 +1541,7 @@ export function useWorkspace() {
             device.playlistUrl,
             nextStatus,
             device.expiresAt,
+            device.branchId,
           ),
         );
         await batch.commit();
@@ -1531,6 +1716,7 @@ export function useWorkspace() {
               device.playlistUrl,
               device.status,
               device.expiresAt,
+              device.branchId,
             ),
           );
         }
@@ -1722,6 +1908,7 @@ export function useWorkspace() {
                 targetDevice.playlistUrl,
                 'active',
                 nextExpiry,
+                targetDevice.branchId,
               ),
             );
           }
@@ -1796,7 +1983,7 @@ export function useWorkspace() {
 
   // Automatic polling for pending PIX payments every 12 seconds so renewal triggers instantly on confirmation
   useEffect(() => {
-    if (!uid || !emailVerified || !effectiveMercadoPago.accessToken.trim()) return;
+    if (!uid || !emailVerified || isBranchSession || !effectiveMercadoPago.accessToken.trim()) return;
     const pending = pixPayments.filter((p) => p.status === 'pending' && !p.renewedApplied);
     if (pending.length === 0) return;
 
@@ -1820,11 +2007,11 @@ export function useWorkspace() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [uid, emailVerified, effectiveMercadoPago.accessToken, pixPayments, syncPixPaymentStatus]);
+  }, [uid, emailVerified, isBranchSession, effectiveMercadoPago.accessToken, pixPayments, syncPixPaymentStatus]);
 
   // Automatically process client self-service PIX requests (confirm on Mercado Pago + permanently renew device)
   useEffect(() => {
-    if (!uid || !emailVerified || !effectiveMercadoPago.accessToken.trim()) return;
+    if (!uid || !emailVerified || isBranchSession || !effectiveMercadoPago.accessToken.trim()) return;
     const pendingReqs = clientPixRequests.filter(
       (r) => !r.processedByAdmin && (r.status === 'pending' || r.status === 'approved'),
     );
@@ -1920,6 +2107,7 @@ export function useWorkspace() {
                   matchedDevice.playlistUrl,
                   'active',
                   nextExpiry,
+                  matchedDevice.branchId,
                 ),
               );
             } else if (canAutoCreate) {
@@ -1986,6 +2174,7 @@ export function useWorkspace() {
   }, [
     uid,
     emailVerified,
+    isBranchSession,
     clientPixRequests,
     devices,
     effectiveMercadoPago.accessToken,
@@ -2004,22 +2193,66 @@ export function useWorkspace() {
         .slice(0, SCHEMA_LIMITS.BRANCH_CODE_MAX);
       if (!code) throw new Error('Informe um código curto para a filial (ex.: SP-01).');
       const maxDevices = Math.max(0, Math.min(100000, Math.trunc(Number(draft.maxDevices) || 0)));
+      const status: BranchStatus = draft.status === 'paused' ? 'paused' : 'active';
+      const accessEmail = (draft.accessEmail ?? '').trim().toLowerCase().slice(0, SCHEMA_LIMITS.ACCESS_EMAIL_MAX);
+      const accessPassword = draft.accessPassword ?? '';
+      const accessEnabled = draft.accessEnabled !== false;
+      const canAddDevices = draft.canAddDevices !== false;
+      const canToggleDevices = draft.canToggleDevices !== false;
+
+      if (accessEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accessEmail)) {
+        throw new Error('Informe um e-mail de acesso válido para a filial.');
+      }
+      if (accessEmail && accessPassword.length < 6) {
+        throw new Error('Defina uma senha com pelo menos 6 caracteres para o login da filial.');
+      }
+
+      let accessUid = '';
+      if (accessEmail && accessPassword) {
+        try {
+          const created = await createBranchAuthAccount(accessEmail, accessPassword);
+          accessUid = created.uid;
+        } catch (err) {
+          throw new Error(formatAuthError(err));
+        }
+      }
+
       const id = generateDocId('br');
       const path = `workspaces/${uid}/branches/${id}`;
       try {
-        await setDoc(doc(db, 'workspaces', uid, 'branches', id), {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'workspaces', uid, 'branches', id), {
           ownerId: uid,
           name,
           code,
           managerName: draft.managerName.trim().slice(0, SCHEMA_LIMITS.MANAGER_NAME_MAX),
           city: draft.city.trim().slice(0, SCHEMA_LIMITS.CITY_MAX),
           state: draft.state.trim().slice(0, SCHEMA_LIMITS.STATE_MAX),
-          status: draft.status === 'paused' ? 'paused' : 'active',
+          status,
           maxDevices,
           notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          accessEmail,
+          accessUid,
+          accessEnabled,
+          canAddDevices,
+          canToggleDevices,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (accessUid) {
+          batch.set(doc(db, 'branchMembers', accessUid), {
+            ownerId: uid,
+            branchId: id,
+            email: accessEmail,
+            role: 'branch',
+            active: status === 'active' && accessEnabled,
+            canAddDevices,
+            canToggleDevices,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
@@ -2039,30 +2272,119 @@ export function useWorkspace() {
         .slice(0, SCHEMA_LIMITS.BRANCH_CODE_MAX);
       if (!code) throw new Error('Informe um código curto válido.');
       const maxDevices = Math.max(0, Math.min(100000, Math.trunc(Number(draft.maxDevices) || 0)));
+      const status: BranchStatus = draft.status === 'paused' ? 'paused' : 'active';
+      const existingBranch = branches.find((b) => b.id === branchId);
+      const prevUid = (existingBranch?.accessUid ?? '').trim();
+      const accessEmail = (draft.accessEmail ?? existingBranch?.accessEmail ?? '')
+        .trim()
+        .toLowerCase()
+        .slice(0, SCHEMA_LIMITS.ACCESS_EMAIL_MAX);
+      const accessPassword = draft.accessPassword ?? '';
+      const accessEnabled = draft.accessEnabled ?? existingBranch?.accessEnabled ?? true;
+      const canAddDevices = draft.canAddDevices ?? existingBranch?.canAddDevices ?? true;
+      const canToggleDevices = draft.canToggleDevices ?? existingBranch?.canToggleDevices ?? true;
+
+      if (accessEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accessEmail)) {
+        throw new Error('Informe um e-mail de acesso válido para a filial.');
+      }
+
+      let accessUid = prevUid;
+      let createdNewUid = false;
+      const needsNewAccount = Boolean(
+        accessEmail &&
+          ((!prevUid && accessPassword) ||
+            (prevUid && accessEmail !== (existingBranch?.accessEmail ?? '').toLowerCase() && accessPassword)),
+      );
+      if (!prevUid && accessEmail && accessPassword.length < 6) {
+        throw new Error('Defina uma senha com pelo menos 6 caracteres para criar o login da filial.');
+      }
+      if (needsNewAccount) {
+        if (accessPassword.length < 6) {
+          throw new Error('A senha deve ter pelo menos 6 caracteres.');
+        }
+        try {
+          const created = await createBranchAuthAccount(accessEmail, accessPassword);
+          accessUid = created.uid;
+          createdNewUid = true;
+        } catch (err) {
+          throw new Error(formatAuthError(err));
+        }
+      }
+
       const path = `workspaces/${uid}/branches/${branchId}`;
       try {
-        await updateDoc(doc(db, 'workspaces', uid, 'branches', branchId), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'workspaces', uid, 'branches', branchId), {
           name,
           code,
           managerName: draft.managerName.trim().slice(0, SCHEMA_LIMITS.MANAGER_NAME_MAX),
           city: draft.city.trim().slice(0, SCHEMA_LIMITS.CITY_MAX),
           state: draft.state.trim().slice(0, SCHEMA_LIMITS.STATE_MAX),
-          status: draft.status === 'paused' ? 'paused' : 'active',
+          status,
           maxDevices,
           notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          accessEmail,
+          accessUid,
+          accessEnabled,
+          canAddDevices,
+          canToggleDevices,
           updatedAt: serverTimestamp(),
         });
+
+        const memberActive = status === 'active' && accessEnabled;
+        if (createdNewUid && accessUid) {
+          batch.set(doc(db, 'branchMembers', accessUid), {
+            ownerId: uid,
+            branchId,
+            email: accessEmail,
+            role: 'branch',
+            active: memberActive,
+            canAddDevices,
+            canToggleDevices,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (prevUid && prevUid !== accessUid) {
+            batch.delete(doc(db, 'branchMembers', prevUid));
+          }
+        } else if (accessUid && accessEmail) {
+          const memberRef = doc(db, 'branchMembers', accessUid);
+          const memberSnap = await getDoc(memberRef);
+          if (memberSnap.exists()) {
+            batch.update(memberRef, {
+              email: accessEmail,
+              active: memberActive,
+              canAddDevices,
+              canToggleDevices,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(memberRef, {
+              ownerId: uid,
+              branchId,
+              email: accessEmail,
+              role: 'branch',
+              active: memberActive,
+              canAddDevices,
+              canToggleDevices,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [uid],
+    [uid, branches],
   );
 
   const deleteBranch = useCallback(
     async (branchId: string) => {
       if (!uid) throw new Error('Faça login para excluir filiais.');
       const path = `workspaces/${uid}/branches/${branchId}`;
+      const target = branches.find((b) => b.id === branchId);
       try {
         const batch = writeBatch(db);
         for (const device of devices.filter((d) => d.branchId === branchId)) {
@@ -2071,14 +2393,25 @@ export function useWorkspace() {
             updatedAt: serverTimestamp(),
           });
         }
+        if (target?.accessUid) {
+          batch.delete(doc(db, 'branchMembers', target.accessUid));
+        }
         batch.delete(doc(db, 'workspaces', uid, 'branches', branchId));
         await batch.commit();
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [uid, devices],
+    [uid, devices, branches],
   );
+
+  const sendBranchAccessReset = useCallback(async (email: string) => {
+    const clean = email.trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      throw new Error('E-mail de acesso inválido.');
+    }
+    await sendAdminPasswordReset(clean);
+  }, []);
 
   const commitPolicyWithRules = useCallback(
     (batch: ReturnType<typeof writeBatch>, nextRules: IpRuleRecord[]) => {
@@ -2111,20 +2444,20 @@ export function useWorkspace() {
       }
       const id = generateDocId('rule');
       const path = `workspaces/${uid}/ipRules/${id}`;
-      const newRule: IpRuleRecord = {
-        id,
+      const ruleFields = {
         ownerId: uid,
         label,
         type: draft.type,
         value,
-        action: draft.action === 'allow' ? 'allow' : 'block',
+        action: draft.action === 'allow' ? ('allow' as const) : ('block' as const),
         enabled: Boolean(draft.enabled),
         notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
       };
+      const newRule: IpRuleRecord = { id, ...ruleFields };
       try {
         const batch = writeBatch(db);
         batch.set(doc(db, 'workspaces', uid, 'ipRules', id), {
-          ...newRule,
+          ...ruleFields,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -2192,10 +2525,191 @@ export function useWorkspace() {
     [uid],
   );
 
+  const createResellerPlan = useCallback(
+    async (draft: ResellerPlanDraft) => {
+      if (!uid) throw new Error('Faça login para criar planos de revenda.');
+      const name = draft.name.trim().slice(0, SCHEMA_LIMITS.RESELLER_PLAN_NAME_MAX);
+      if (!name) throw new Error('Informe o nome do plano de revenda.');
+      const credits = Math.max(0, Math.min(1000000, Math.trunc(Number(draft.credits) || 0)));
+      const priceCents = Math.max(0, Math.min(100000000, Math.trunc(Number(draft.priceCents) || 0)));
+      const durationDays = Math.max(1, Math.min(3650, Math.trunc(Number(draft.durationDays) || 30)));
+      const maxDevices = Math.max(0, Math.min(1000000, Math.trunc(Number(draft.maxDevices) || 0)));
+      const status: ResellerStatus = draft.status === 'paused' ? 'paused' : 'active';
+      const id = generateDocId('rplan');
+      const path = `workspaces/${uid}/resellerPlans/${id}`;
+      try {
+        await setDoc(doc(db, 'workspaces', uid, 'resellerPlans', id), {
+          ownerId: uid,
+          name,
+          credits,
+          priceCents,
+          durationDays,
+          maxDevices,
+          status,
+          notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    },
+    [uid],
+  );
+
+  const updateResellerPlan = useCallback(
+    async (planId: string, draft: ResellerPlanDraft) => {
+      if (!uid) throw new Error('Faça login para editar planos de revenda.');
+      const name = draft.name.trim().slice(0, SCHEMA_LIMITS.RESELLER_PLAN_NAME_MAX);
+      if (!name) throw new Error('Informe o nome do plano de revenda.');
+      const credits = Math.max(0, Math.min(1000000, Math.trunc(Number(draft.credits) || 0)));
+      const priceCents = Math.max(0, Math.min(100000000, Math.trunc(Number(draft.priceCents) || 0)));
+      const durationDays = Math.max(1, Math.min(3650, Math.trunc(Number(draft.durationDays) || 30)));
+      const maxDevices = Math.max(0, Math.min(1000000, Math.trunc(Number(draft.maxDevices) || 0)));
+      const status: ResellerStatus = draft.status === 'paused' ? 'paused' : 'active';
+      const path = `workspaces/${uid}/resellerPlans/${planId}`;
+      try {
+        await updateDoc(doc(db, 'workspaces', uid, 'resellerPlans', planId), {
+          name,
+          credits,
+          priceCents,
+          durationDays,
+          maxDevices,
+          status,
+          notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid],
+  );
+
+  const deleteResellerPlan = useCallback(
+    async (planId: string) => {
+      if (!uid) throw new Error('Faça login para remover planos de revenda.');
+      const path = `workspaces/${uid}/resellerPlans/${planId}`;
+      try {
+        await deleteDoc(doc(db, 'workspaces', uid, 'resellerPlans', planId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid],
+  );
+
+  const createReseller = useCallback(
+    async (draft: ResellerDraft) => {
+      if (!uid) throw new Error('Faça login para cadastrar revendedores.');
+      const name = draft.name.trim().slice(0, SCHEMA_LIMITS.RESELLER_NAME_MAX);
+      if (!name) throw new Error('Informe o nome do revendedor.');
+      const plan = resellerPlans.find((p) => p.id === draft.planId);
+      const planId = plan ? plan.id : '';
+      const planNameSnapshot = plan ? plan.name.slice(0, SCHEMA_LIMITS.RESELLER_PLAN_NAME_MAX) : '';
+      const creditsBalance = Math.max(
+        0,
+        Math.min(10000000, Math.trunc(Number(draft.creditsBalance) || 0)),
+      );
+      const status: ResellerStatus = draft.status === 'paused' ? 'paused' : 'active';
+      const rawExp = (draft.expiresAt ?? '').trim();
+      const expiresAt = SCHEMA_PATTERNS.DATE_ISO.test(rawExp) ? rawExp : '';
+      const id = generateDocId('res');
+      const path = `workspaces/${uid}/resellers/${id}`;
+      try {
+        await setDoc(doc(db, 'workspaces', uid, 'resellers', id), {
+          ownerId: uid,
+          name,
+          contact: draft.contact.trim().slice(0, SCHEMA_LIMITS.RESELLER_CONTACT_MAX),
+          email: draft.email.trim().toLowerCase().slice(0, SCHEMA_LIMITS.ACCESS_EMAIL_MAX),
+          planId,
+          planNameSnapshot,
+          creditsBalance,
+          status,
+          expiresAt,
+          notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    },
+    [uid, resellerPlans],
+  );
+
+  const updateReseller = useCallback(
+    async (resellerId: string, draft: ResellerDraft) => {
+      if (!uid) throw new Error('Faça login para editar revendedores.');
+      const name = draft.name.trim().slice(0, SCHEMA_LIMITS.RESELLER_NAME_MAX);
+      if (!name) throw new Error('Informe o nome do revendedor.');
+      const plan = resellerPlans.find((p) => p.id === draft.planId);
+      const planId = plan ? plan.id : '';
+      const planNameSnapshot = plan ? plan.name.slice(0, SCHEMA_LIMITS.RESELLER_PLAN_NAME_MAX) : '';
+      const creditsBalance = Math.max(
+        0,
+        Math.min(10000000, Math.trunc(Number(draft.creditsBalance) || 0)),
+      );
+      const status: ResellerStatus = draft.status === 'paused' ? 'paused' : 'active';
+      const rawExp = (draft.expiresAt ?? '').trim();
+      const expiresAt = SCHEMA_PATTERNS.DATE_ISO.test(rawExp) ? rawExp : '';
+      const path = `workspaces/${uid}/resellers/${resellerId}`;
+      try {
+        await updateDoc(doc(db, 'workspaces', uid, 'resellers', resellerId), {
+          name,
+          contact: draft.contact.trim().slice(0, SCHEMA_LIMITS.RESELLER_CONTACT_MAX),
+          email: draft.email.trim().toLowerCase().slice(0, SCHEMA_LIMITS.ACCESS_EMAIL_MAX),
+          planId,
+          planNameSnapshot,
+          creditsBalance,
+          status,
+          expiresAt,
+          notes: draft.notes.trim().slice(0, SCHEMA_LIMITS.NOTES_MAX),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid, resellerPlans],
+  );
+
+  const adjustResellerCredits = useCallback(
+    async (reseller: ResellerRecord, delta: number) => {
+      if (!uid) throw new Error('Faça login para ajustar créditos.');
+      const next = Math.max(0, Math.min(10000000, Math.trunc(reseller.creditsBalance + delta)));
+      const path = `workspaces/${uid}/resellers/${reseller.id}`;
+      try {
+        await updateDoc(doc(db, 'workspaces', uid, 'resellers', reseller.id), {
+          creditsBalance: next,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid],
+  );
+
+  const deleteReseller = useCallback(
+    async (resellerId: string) => {
+      if (!uid) throw new Error('Faça login para remover revendedores.');
+      const path = `workspaces/${uid}/resellers/${resellerId}`;
+      try {
+        await deleteDoc(doc(db, 'workspaces', uid, 'resellers', resellerId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid],
+  );
+
   return {
     authReady,
     user,
     emailVerified,
+    branchMember,
+    branchRoleLoading,
     loadingData,
     branding: effectiveBranding,
     servers,
@@ -2204,6 +2718,8 @@ export function useWorkspace() {
     branches,
     ipRules,
     accessLogs,
+    resellerPlans,
+    resellers,
     mercadoPagoConfig: effectiveMercadoPago,
     pixPayments,
     presenceMap,
@@ -2231,9 +2747,17 @@ export function useWorkspace() {
     createBranch,
     updateBranch,
     deleteBranch,
+    sendBranchAccessReset,
     createIpRule,
     toggleIpRule,
     deleteIpRule,
     deleteAccessLog,
+    createResellerPlan,
+    updateResellerPlan,
+    deleteResellerPlan,
+    createReseller,
+    updateReseller,
+    adjustResellerCredits,
+    deleteReseller,
   };
 }

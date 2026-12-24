@@ -114,34 +114,106 @@ jobs:
           node -e '
             const fs = require("fs");
 
-            // 1. Register NativePlayerPlugin in MainActivity.java
+            // 1. Register NativePlayerPlugin and enable immersive edge-to-edge fullscreen in MainActivity.java
             const mainActivityFile = "android/app/src/main/java/com/veloplayer/app/MainActivity.java";
-            let mainJava = fs.readFileSync(mainActivityFile, "utf8");
-            if (!mainJava.includes("import android.os.Bundle;")) {
-              mainJava = mainJava.replace(
-                /^(package\s+[^;]+;\s*)/,
-                "$1\nimport android.os.Bundle;\n"
-              );
-            }
-            if (!mainJava.includes("registerPlugin(NativePlayerPlugin.class)")) {
-              if (/(protected|public)\s+void\s+onCreate\s*\(/.test(mainJava)) {
-                mainJava = mainJava.replace(
-                  /(super\.onCreate\s*\([^)]*\)\s*;)/,
-                  "registerPlugin(NativePlayerPlugin.class);\n        $1"
-                );
-              } else if (/public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*\}/.test(mainJava)) {
-                mainJava = mainJava.replace(
-                  /public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*\}/,
-                  `public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativePlayerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n}`
-                );
-              } else {
-                mainJava = mainJava.replace(
-                  /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)/,
-                  `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(NativePlayerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n`
+            const fullscreenMainJava = [
+              "package com.veloplayer.app;",
+              "",
+              "import android.os.Build;",
+              "import android.os.Bundle;",
+              "import android.view.View;",
+              "import android.view.Window;",
+              "import android.view.WindowManager;",
+              "import androidx.core.view.WindowCompat;",
+              "import androidx.core.view.WindowInsetsCompat;",
+              "import androidx.core.view.WindowInsetsControllerCompat;",
+              "import com.getcapacitor.BridgeActivity;",
+              "",
+              "public class MainActivity extends BridgeActivity {",
+              "    @Override",
+              "    public void onCreate(Bundle savedInstanceState) {",
+              "        registerPlugin(NativePlayerPlugin.class);",
+              "        super.onCreate(savedInstanceState);",
+              "        enableImmersiveFullscreen();",
+              "    }",
+              "",
+              "    @Override",
+              "    public void onResume() {",
+              "        super.onResume();",
+              "        enableImmersiveFullscreen();",
+              "    }",
+              "",
+              "    @Override",
+              "    public void onWindowFocusChanged(boolean hasFocus) {",
+              "        super.onWindowFocusChanged(hasFocus);",
+              "        if (hasFocus) {",
+              "            enableImmersiveFullscreen();",
+              "        }",
+              "    }",
+              "",
+              "    private void enableImmersiveFullscreen() {",
+              "        Window window = getWindow();",
+              "        if (window == null) return;",
+              "        WindowCompat.setDecorFitsSystemWindows(window, false);",
+              "        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {",
+              "            WindowManager.LayoutParams lp = window.getAttributes();",
+              "            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;",
+              "            window.setAttributes(lp);",
+              "        }",
+              "        View decor = window.getDecorView();",
+              "        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);",
+              "        if (controller != null) {",
+              "            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);",
+              "            controller.hide(WindowInsetsCompat.Type.systemBars());",
+              "        }",
+              "        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {",
+              "            decor.setSystemUiVisibility(",
+              "                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY",
+              "                | View.SYSTEM_UI_FLAG_FULLSCREEN",
+              "                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION",
+              "                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN",
+              "                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION",
+              "                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE",
+              "            );",
+              "        }",
+              "    }",
+              "}",
+              "",
+            ].join("\n");
+            fs.writeFileSync(mainActivityFile, fullscreenMainJava, "utf8");
+
+            // 1b. Patch styles.xml so splash/startup renders fullscreen with obsidian background
+            const stylesFile = "android/app/src/main/res/values/styles.xml";
+            if (fs.existsSync(stylesFile)) {
+              let stylesXml = fs.readFileSync(stylesFile, "utf8");
+              if (!stylesXml.includes("android:windowFullscreen")) {
+                stylesXml = stylesXml.replace(
+                  /(<style[^>]*name="AppTheme\.NoActionBar"[^>]*>)/,
+                  `$1\n        <item name="android:windowFullscreen">true</item>\n        <item name="android:windowTranslucentStatus">true</item>\n        <item name="android:windowTranslucentNavigation">true</item>\n        <item name="android:windowBackground">#03060C</item>\n        <item name="android:statusBarColor">@android:color/transparent</item>\n        <item name="android:navigationBarColor">@android:color/transparent</item>`
                 );
               }
-              fs.writeFileSync(mainActivityFile, mainJava, "utf8");
+              fs.writeFileSync(stylesFile, stylesXml, "utf8");
             }
+            const stylesV28Dir = "android/app/src/main/res/values-v28";
+            fs.mkdirSync(stylesV28Dir, { recursive: true });
+            const stylesV28Xml = [
+              `<?xml version="1.0" encoding="utf-8"?>`,
+              `<resources>`,
+              `    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">`,
+              `        <item name="windowActionBar">false</item>`,
+              `        <item name="windowNoTitle">true</item>`,
+              `        <item name="android:background">@null</item>`,
+              `        <item name="android:windowFullscreen">true</item>`,
+              `        <item name="android:windowTranslucentStatus">true</item>`,
+              `        <item name="android:windowTranslucentNavigation">true</item>`,
+              `        <item name="android:windowBackground">#03060C</item>`,
+              `        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>`,
+              `    </style>`,
+              `</resources>`,
+              "",
+            ].join("\n");
+            fs.writeFileSync(`${stylesV28Dir}/styles.xml`, stylesV28Xml, "utf8");
 
             // 2. Patch AndroidManifest.xml (cleartext + INTERNET + landscape + Leanback + icons + NativePlayerActivity)
             const manifestFile = "android/app/src/main/AndroidManifest.xml";

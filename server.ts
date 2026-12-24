@@ -205,6 +205,7 @@ interface FirestorePublicPixOfferView {
   pixMonthlyDays: number;
   pixApiBaseUrl: string;
   firstAccessBackdropUrl: string;
+  christianThemeEnabled: boolean;
 }
 
 async function fetchPublicPixOffer(ownerId: string): Promise<FirestorePublicPixOfferView | null> {
@@ -243,6 +244,7 @@ async function fetchPublicPixOffer(ownerId: string): Promise<FirestorePublicPixO
     pixMonthlyDays: num('pixMonthlyDays', 30),
     pixApiBaseUrl: str('pixApiBaseUrl'),
     firstAccessBackdropUrl: str('firstAccessBackdropUrl'),
+    christianThemeEnabled: bool('christianThemeEnabled'),
   };
 }
 
@@ -646,8 +648,21 @@ async function startServer(): Promise<void> {
       return;
     }
     const offer = await fetchPublicPixOffer(ownerId);
-    if (!offer || !offer.pixEnabled) {
+    if (!offer) {
       res.json({ enabled: false, ready: false });
+      return;
+    }
+    if (!offer.pixEnabled) {
+      res.json({
+        enabled: false,
+        ready: false,
+        ownerId: offer.ownerId,
+        appName: offer.appName,
+        accentColor: offer.accentColor,
+        supportContact: offer.supportContact,
+        firstAccessBackdropUrl: offer.firstAccessBackdropUrl,
+        christianThemeEnabled: offer.christianThemeEnabled,
+      });
       return;
     }
     const hasToken = Boolean(resolveServerTokenForOwner(offer.ownerId));
@@ -662,6 +677,7 @@ async function startServer(): Promise<void> {
       monthlyPriceCents: offer.pixMonthlyPriceCents,
       monthlyDays: offer.pixMonthlyDays,
       firstAccessBackdropUrl: offer.firstAccessBackdropUrl,
+      christianThemeEnabled: offer.christianThemeEnabled,
     });
   });
 

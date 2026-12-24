@@ -7,7 +7,8 @@
     "cleartext": true
   },
   "android": {
-    "allowMixedContent": true
+    "allowMixedContent": true,
+    "backgroundColor": "#03060C"
   },
   "plugins": {
     "CapacitorHttp": {

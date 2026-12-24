@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   BellRing,
+  Briefcase,
   Building2,
   Check,
   Copy,
@@ -29,6 +30,13 @@ import {
   type WorkspaceBranding,
 } from './types';
 import futuristicBackdropAsset from './assets/images/futuristic_player_backdrop_1798118430180.jpg';
+import christianBackdropAsset from './assets/images/christian_theme_backdrop_1798121775713.jpg';
+import {
+  applyDeviceEnvironmentToDom,
+  detectDeviceEnvironment,
+  tryEnterImmersiveFullscreen,
+  type DeviceEnvironmentInfo,
+} from './lib/deviceEnvironment';
 import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
 import {
   getOrCreateDeviceIdentity,
@@ -71,7 +79,9 @@ import { BrandingView } from './components/BrandingView';
 import { AppUpdatesView } from './components/AppUpdatesView';
 import { PixPaymentsView } from './components/PixPaymentsView';
 import { BranchesView } from './components/BranchesView';
+import { BranchPortalView } from './components/BranchPortalView';
 import { SecurityAccessView } from './components/SecurityAccessView';
+import { ResellersView } from './components/ResellersView';
 import { ClientPixModal } from './components/ClientPixModal';
 
 const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
@@ -81,6 +91,7 @@ const ALL_NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay 
   { key: 'overview', label: 'Visão geral', icon: LayoutDashboard },
   { key: 'devices', label: 'Dispositivos', icon: Tv },
   { key: 'branches', label: 'Filiais', icon: Building2 },
+  { key: 'resellers', label: 'Revenda', icon: Briefcase },
   { key: 'pix', label: 'PIX Automático', icon: QrCode },
   { key: 'servers', label: 'Servidores / DNS', icon: Server },
   { key: 'playlists', label: 'Playlists', icon: ListMusic },
@@ -96,7 +107,13 @@ const NAV_ITEMS = IS_ADMIN_ONLY_APP
 
 type SyncState = 'idle' | 'syncing' | 'linked' | 'unlinked' | 'error';
 
-function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdentity }) {
+function StandalonePlayerShell({
+  deviceIdentity,
+  deviceEnv,
+}: {
+  deviceIdentity: DeviceIdentity;
+  deviceEnv: DeviceEnvironmentInfo;
+}) {
   const [syncState, setSyncState] = useState<SyncState>('idle');
   const [syncError, setSyncError] = useState('');
   const [syncedConfig, setSyncedConfig] = useState<DeviceConfigRecord | null>(null);
@@ -132,6 +149,18 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     };
   }, []);
 
+  // Automatically request edge-to-edge fullscreen when opening the client app
+  useEffect(() => {
+    tryEnterImmersiveFullscreen();
+    const onFirstGesture = () => {
+      tryEnterImmersiveFullscreen();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+    };
+  }, []);
+
   const sessionStartedAtRef = useRef<number>(Date.now());
 
   const branding: WorkspaceBranding = syncedConfig
@@ -151,8 +180,15 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
         announcementTitle: syncedConfig.announcementTitle ?? '',
         announcementBody: syncedConfig.announcementBody ?? '',
         announcementActive: Boolean(syncedConfig.announcementActive),
+        christianThemeEnabled: Boolean(syncedConfig.christianThemeEnabled),
       }
     : { ownerId: 'device', ...DEFAULT_BRANDING };
+
+  const isChristianTheme = Boolean(
+    syncedConfig
+      ? syncedConfig.christianThemeEnabled
+      : firstAccessOffer?.christianThemeEnabled,
+  );
 
   const hasActiveAnnouncement = Boolean(
     branding.announcementActive &&
@@ -234,6 +270,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
           monthlyPriceCents: fsOffer.pixMonthlyPriceCents,
           monthlyDays: fsOffer.pixMonthlyDays,
           firstAccessBackdropUrl: fsOffer.firstAccessBackdropUrl,
+          christianThemeEnabled: fsOffer.christianThemeEnabled,
         });
       }
     })();
@@ -289,8 +326,9 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     firstAccessOffer?.firstAccessBackdropUrl ||
     ''
   ).trim();
-  const resolvedFirstAccessBackdrop =
-    rawFirstAccessBackdrop && rawFirstAccessBackdrop !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
+  const resolvedFirstAccessBackdrop = isChristianTheme
+    ? christianBackdropAsset
+    : rawFirstAccessBackdrop && rawFirstAccessBackdrop !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
       ? rawFirstAccessBackdrop
       : futuristicBackdropAsset;
 
@@ -534,7 +572,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     const isDangerState = isRegionOrIpBlocked || isSuspended || isExpired;
 
     return (
-      <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#04070D] text-slate-100 flex items-center justify-center p-4 sm:p-6 md:p-8 pt-safe pb-safe px-safe">
+      <div className="relative h-[100dvh] w-screen overflow-y-auto overflow-x-hidden bg-[#04070D] text-slate-100 flex items-center justify-center p-4 sm:p-6 md:p-8 pt-safe pb-safe px-safe">
         {!firstAccessBackdropFailed && (
           <img
             src={resolvedFirstAccessBackdrop}
@@ -542,43 +580,59 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             aria-hidden="true"
             referrerPolicy="no-referrer"
             onError={() => setFirstAccessBackdropFailed(true)}
-            className="absolute inset-0 w-full h-full object-cover object-center opacity-75 pointer-events-none select-none"
+            className="absolute inset-0 w-full h-full object-cover object-center opacity-80 pointer-events-none select-none"
           />
         )}
         <div
           aria-hidden="true"
           className="absolute inset-0 pointer-events-none"
           style={{
-            background: `linear-gradient(180deg, rgba(4,7,13,0.68) 0%, rgba(4,7,13,0.58) 45%, rgba(4,7,13,0.92) 100%), radial-gradient(circle at 18% 18%, ${accent.soft}, transparent 50%), radial-gradient(circle at 82% 82%, rgba(56,189,248,0.14), transparent 52%)`,
+            background: isChristianTheme
+              ? 'linear-gradient(180deg, rgba(4,7,13,0.52) 0%, rgba(4,7,13,0.46) 45%, rgba(4,7,13,0.88) 100%), radial-gradient(circle at 82% 20%, rgba(251,191,36,0.22), transparent 52%)'
+              : `linear-gradient(180deg, rgba(4,7,13,0.68) 0%, rgba(4,7,13,0.58) 45%, rgba(4,7,13,0.92) 100%), radial-gradient(circle at 18% 18%, ${accent.soft}, transparent 50%), radial-gradient(circle at 82% 82%, rgba(56,189,248,0.14), transparent 52%)`,
           }}
         />
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 pointer-events-none opacity-[0.06]"
-          style={{
-            backgroundImage:
-              'linear-gradient(to right, rgba(148,163,184,0.45) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.45) 1px, transparent 1px)',
-            backgroundSize: '48px 48px',
-          }}
-        />
+        {!isChristianTheme && (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none opacity-[0.06]"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, rgba(148,163,184,0.45) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.45) 1px, transparent 1px)',
+              backgroundSize: '48px 48px',
+            }}
+          />
+        )}
 
-        <div className="relative z-10 w-full max-w-4xl">
-          <div className="relative bg-[#080D18]/80 backdrop-blur-xl border border-sky-400/20 rounded-2xl p-5 sm:p-7 md:p-9 shadow-[0_24px_80px_rgba(0,0,0,0.65)]">
+        <div className={`relative z-10 w-full ${deviceEnv.deviceType === 'tv' ? 'max-w-5xl' : 'max-w-4xl'}`}>
+          <div
+            className={`relative bg-[#080D18]/80 backdrop-blur-xl border rounded-2xl p-5 sm:p-7 md:p-9 shadow-[0_24px_80px_rgba(0,0,0,0.65)] ${
+              isChristianTheme ? 'vp-christian-frame' : 'border-sky-400/20'
+            }`}
+          >
             <span
               aria-hidden="true"
-              className="hidden sm:block absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-sky-400/60 rounded-tl-2xl pointer-events-none"
+              className={`hidden sm:block absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 rounded-tl-2xl pointer-events-none ${
+                isChristianTheme ? 'border-amber-300/60' : 'border-sky-400/60'
+              }`}
             />
             <span
               aria-hidden="true"
-              className="hidden sm:block absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-sky-400/60 rounded-tr-2xl pointer-events-none"
+              className={`hidden sm:block absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 rounded-tr-2xl pointer-events-none ${
+                isChristianTheme ? 'border-amber-300/60' : 'border-sky-400/60'
+              }`}
             />
             <span
               aria-hidden="true"
-              className="hidden sm:block absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-sky-400/60 rounded-bl-2xl pointer-events-none"
+              className={`hidden sm:block absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 rounded-bl-2xl pointer-events-none ${
+                isChristianTheme ? 'border-amber-300/60' : 'border-sky-400/60'
+              }`}
             />
             <span
               aria-hidden="true"
-              className="hidden sm:block absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-sky-400/60 rounded-br-2xl pointer-events-none"
+              className={`hidden sm:block absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 rounded-br-2xl pointer-events-none ${
+                isChristianTheme ? 'border-amber-300/60' : 'border-sky-400/60'
+              }`}
             />
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-6 lg:gap-10">
@@ -614,9 +668,19 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
                   {subtitle}
                 </p>
 
+                {isChristianTheme && (
+                  <p className="text-xs italic text-amber-200/90 max-w-md mx-auto sm:mx-0">
+                    “Que a paz e a luz estejam sempre no seu lar.”
+                  </p>
+                )}
+
                 <div className="pt-2 border-t border-white/10 space-y-1 text-xs text-slate-400">
                   <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 tabular-nums">
                     <span className="font-mono text-slate-300">v{installedApp.versionName}</span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="text-slate-300">
+                      {deviceEnv.osLabel} · {deviceEnv.deviceLabel}
+                    </span>
                     {clientGeo?.ip && clientGeo.ip !== 'desconhecido' && (
                       <>
                         <span className="text-slate-600" aria-hidden="true">·</span>
@@ -631,7 +695,11 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
                     )}
                   </div>
                   {deviceIdentity.isPersistent && (
-                    <p className="text-[11px] text-sky-300/85">
+                    <p
+                      className={`text-[11px] ${
+                        isChristianTheme ? 'text-amber-200/80' : 'text-sky-300/85'
+                      }`}
+                    >
                       Identidade única permanente vinculada a este dispositivo
                     </p>
                   )}
@@ -760,9 +828,11 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
 
   return (
     <div
-      className="h-[100dvh] w-full overflow-hidden bg-[#06080D] text-slate-100 flex flex-col"
+      className="h-[100dvh] w-screen overflow-hidden bg-[#06080D] text-slate-100 flex flex-col"
       style={{
-        backgroundImage: `radial-gradient(circle at 12% 0%, ${accent.soft}, transparent 38%), radial-gradient(circle at 88% 100%, rgba(15, 23, 42, 0.55), transparent 45%)`,
+        backgroundImage: isChristianTheme
+          ? 'radial-gradient(circle at 82% 0%, rgba(251,191,36,0.16), transparent 44%), radial-gradient(circle at 12% 100%, rgba(30,41,59,0.58), transparent 48%)'
+          : `radial-gradient(circle at 12% 0%, ${accent.soft}, transparent 38%), radial-gradient(circle at 88% 100%, rgba(15, 23, 42, 0.55), transparent 45%)`,
       }}
     >
       <header className="shrink-0 z-30 pt-safe px-safe border-b border-white/[0.08] bg-[#06080D]/90 backdrop-blur-xl">
@@ -863,7 +933,7 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 overflow-hidden w-full max-w-[1680px] mx-auto px-2.5 sm:px-4 py-2 pb-safe px-safe flex flex-col">
+      <main className="flex-1 min-h-0 overflow-hidden w-full px-2 sm:px-3.5 py-1.5 pb-safe px-safe flex flex-col">
         {syncedConfig?.playlistUrl ? (
           <MediaPlayerView
             branding={branding}
@@ -940,18 +1010,22 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
     root.style.setProperty('--accent-border', accent.border);
   }, [workspace.branding.appName, accent]);
 
-  if (!workspace.authReady) {
+  if (!workspace.authReady || workspace.branchRoleLoading) {
     return (
-      <div className="min-h-[100dvh] bg-[#0B0E14] text-slate-400 flex items-center justify-center text-sm">
+      <div className="min-h-[100dvh] bg-[#03060C] vp-canvas-grid text-sky-300/80 flex items-center justify-center text-sm font-medium">
         Inicializando...
       </div>
     );
   }
 
-  if ((!workspace.user || !workspace.emailVerified) && previewPlayerMode && !IS_ADMIN_ONLY_APP) {
+  if (
+    (!workspace.user || (!workspace.branchMember && !workspace.emailVerified)) &&
+    previewPlayerMode &&
+    !IS_ADMIN_ONLY_APP
+  ) {
     return (
-      <div className="min-h-[100dvh] bg-[#0B0E14] text-slate-100 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 px-4 md:px-8 border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md flex items-center justify-between gap-4">
+      <div className="min-h-[100dvh] bg-[#03060C] text-slate-100 flex flex-col">
+        <header className="sticky top-0 z-30 h-14 px-4 md:px-8 border-b border-sky-400/15 bg-[#03060C]/85 backdrop-blur-xl flex items-center justify-between gap-4">
           <button
             type="button"
             onClick={() => setPreviewPlayerMode(false)}
@@ -966,7 +1040,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
           <button
             type="button"
             onClick={() => setPreviewPlayerMode(false)}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white rounded-xl vp-smooth whitespace-nowrap shrink-0 cursor-pointer"
             style={{ backgroundColor: accent.primary }}
           >
             Voltar ao Painel Web
@@ -991,6 +1065,16 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
         deviceIdentity={deviceIdentity}
         adminOnly={IS_ADMIN_ONLY_APP}
         onOpenDevicePlayer={() => setPreviewPlayerMode(true)}
+      />
+    );
+  }
+
+  if (workspace.branchMember) {
+    return (
+      <BranchPortalView
+        member={workspace.branchMember}
+        userEmail={workspace.user.email || ''}
+        onLogout={logoutAccount}
       />
     );
   }
@@ -1025,17 +1109,17 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
     };
 
     return (
-      <div className="min-h-[100dvh] bg-[#0B0E14] text-slate-100 flex items-center justify-center p-4 sm:p-6 pt-safe pb-safe">
-        <div className="max-w-md w-full bg-[#121620] border border-[#232A3B] rounded-xl p-7 text-center space-y-4">
+      <div className="min-h-[100dvh] bg-[#03060C] vp-canvas-grid text-slate-100 flex items-center justify-center p-4 sm:p-6 pt-safe pb-safe">
+        <div className="max-w-md w-full vp-glass-elevated vp-corner-frame rounded-2xl p-7 text-center space-y-4">
           <h1 className="font-display text-xl font-semibold text-white">Confirme seu e-mail</h1>
-          <p className="text-sm text-slate-400">
+          <p className="text-sm text-slate-300/90">
             Enviamos um link de verificação para{' '}
-            <span className="text-slate-200 font-medium">{workspace.user.email}</span>. Confirme
+            <span className="text-white font-medium">{workspace.user.email}</span>. Confirme
             para desbloquear o painel administrativo.
           </p>
 
           {verifyFeedback && (
-            <p className="text-xs text-amber-400" role="status">
+            <p className="text-xs text-sky-300" role="status">
               {verifyFeedback}
             </p>
           )}
@@ -1045,7 +1129,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               type="button"
               onClick={() => void handleRefreshVerification()}
               disabled={checkingVerify}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 disabled:opacity-60 rounded-lg cursor-pointer"
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-60 rounded-xl vp-smooth cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingVerify ? 'animate-spin' : ''}`} />
               Já verifiquei, atualizar
@@ -1053,7 +1137,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
             <button
               type="button"
               onClick={() => void handleResend()}
-              className="w-full px-4 py-2 text-xs font-medium text-slate-200 border border-[#232A3B] hover:border-slate-500 rounded-lg cursor-pointer"
+              className="w-full min-h-[42px] px-4 py-2 text-xs font-medium text-slate-200 border border-sky-400/20 hover:border-sky-400/45 rounded-xl vp-smooth cursor-pointer"
             >
               Reenviar e-mail de verificação
             </button>
@@ -1087,9 +1171,21 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
   };
 
   return (
-    <div className="min-h-[100dvh] bg-[#0B0E14] text-slate-100 flex">
-      <aside className="hidden lg:flex w-60 xl:w-64 shrink-0 flex-col border-r border-[#232A3B] bg-[#0D1119] sticky top-0 h-[100dvh]">
-        <div className="h-16 px-5 border-b border-[#232A3B] flex items-center gap-2.5">
+    <div className="relative min-h-[100dvh] bg-[#03060C] text-slate-100 flex">
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 pointer-events-none vp-canvas-grid opacity-80"
+      />
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 pointer-events-none"
+        style={{
+          background: `radial-gradient(circle at 14% 0%, ${accent.soft}, transparent 42%), radial-gradient(circle at 86% 12%, rgba(14,165,233,0.1), transparent 44%)`,
+        }}
+      />
+
+      <aside className="relative z-20 hidden lg:flex w-60 xl:w-64 shrink-0 flex-col border-r border-sky-400/15 bg-[#050A14]/82 backdrop-blur-xl sticky top-0 h-[100dvh]">
+        <div className="h-16 px-5 border-b border-sky-400/15 flex items-center gap-2.5">
           <BrandLogo
             logoUrl={workspace.branding.logoUrl}
             appName={workspace.branding.appName}
@@ -1109,10 +1205,10 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
                 key={key}
                 type="button"
                 onClick={() => navigate(key)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium vp-smooth whitespace-nowrap shrink-0 cursor-pointer border ${
                   active
-                    ? 'bg-[#181F2D] text-white'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.03]'
+                    ? 'bg-sky-500/15 text-white border-sky-400/30'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] border-transparent'
                 }`}
               >
                 <Icon
@@ -1125,7 +1221,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#232A3B] space-y-3">
+        <div className="p-4 border-t border-sky-400/15 space-y-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-slate-200 truncate">
               {workspace.user.displayName || 'Administrador'}
@@ -1135,7 +1231,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
           <button
             type="button"
             onClick={() => void logoutAccount()}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] hover:border-slate-500 hover:text-white rounded-lg transition-colors cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-sky-400/20 hover:border-sky-400/45 hover:text-white rounded-xl vp-smooth cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sair da conta
@@ -1143,8 +1239,8 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
         </div>
       </aside>
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="lg:hidden sticky top-0 z-30 pt-safe px-safe border-b border-[#232A3B] bg-[#0B0E14]/95 backdrop-blur-md">
+      <div className="relative z-10 flex-1 min-w-0 flex flex-col">
+        <header className="lg:hidden sticky top-0 z-30 pt-safe px-safe border-b border-sky-400/15 bg-[#03060C]/85 backdrop-blur-xl">
           <div className="h-14 px-4 flex items-center justify-between gap-4">
             <div className="flex items-center gap-2.5 min-w-0">
               <BrandLogo
@@ -1162,7 +1258,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Abrir menu"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-300 hover:text-white rounded-lg cursor-pointer shrink-0"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-300 hover:text-white rounded-xl cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -1172,12 +1268,12 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
         {mobileMenuOpen && (
           <div className="lg:hidden fixed inset-0 z-50 flex">
             <div
-              className="fixed inset-0 bg-black/65"
+              className="fixed inset-0 bg-black/75 backdrop-blur-sm"
               onClick={() => setMobileMenuOpen(false)}
               aria-hidden="true"
             />
-            <div className="relative z-10 w-64 max-w-[82vw] bg-[#0D1119] border-r border-[#232A3B] flex flex-col pt-safe pb-safe">
-              <div className="h-14 px-4 border-b border-[#232A3B] flex items-center justify-between gap-2">
+            <div className="relative z-10 w-64 max-w-[82vw] bg-[#050A14]/95 border-r border-sky-400/20 backdrop-blur-xl flex flex-col pt-safe pb-safe">
+              <div className="h-14 px-4 border-b border-sky-400/15 flex items-center justify-between gap-2">
                 <span className="font-display text-base font-bold text-white truncate">
                   {workspace.branding.appName}
                 </span>
@@ -1185,7 +1281,7 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
                   aria-label="Fechar menu"
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white rounded-md cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white rounded-xl cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -1198,8 +1294,10 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
                       key={key}
                       type="button"
                       onClick={() => navigate(key)}
-                      className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                        active ? 'bg-[#181F2D] text-white' : 'text-slate-400 hover:text-slate-200'
+                      className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium vp-smooth cursor-pointer border ${
+                        active
+                          ? 'bg-sky-500/15 text-white border-sky-400/30'
+                          : 'text-slate-400 hover:text-slate-200 border-transparent'
                       }`}
                     >
                       <Icon
@@ -1211,12 +1309,12 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
                   );
                 })}
               </nav>
-              <div className="p-4 border-t border-[#232A3B] space-y-3">
+              <div className="p-4 border-t border-sky-400/15 space-y-3">
                 <p className="text-xs text-slate-400 truncate">{workspace.user.email}</p>
                 <button
                   type="button"
                   onClick={() => void logoutAccount()}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-[#232A3B] rounded-lg cursor-pointer"
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-300 border border-sky-400/20 rounded-xl cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   Sair da conta
@@ -1233,6 +1331,9 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               devices={workspace.devices}
               servers={workspace.servers}
               playlists={workspace.playlists}
+              branchesCount={workspace.branches.length}
+              resellersCount={workspace.resellers.length}
+              accessLogsCount={workspace.accessLogs.length}
               presenceMap={workspace.presenceMap}
               loadingPresence={workspace.loadingPresence}
               onRefreshPresence={workspace.refreshPresence}
@@ -1267,6 +1368,22 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               onCreate={workspace.createBranch}
               onUpdate={workspace.updateBranch}
               onDelete={workspace.deleteBranch}
+              onResetBranchPassword={workspace.sendBranchAccessReset}
+            />
+          )}
+
+          {section === 'resellers' && (
+            <ResellersView
+              branding={workspace.branding}
+              resellers={workspace.resellers}
+              plans={workspace.resellerPlans}
+              onCreatePlan={workspace.createResellerPlan}
+              onUpdatePlan={workspace.updateResellerPlan}
+              onDeletePlan={workspace.deleteResellerPlan}
+              onCreateReseller={workspace.createReseller}
+              onUpdateReseller={workspace.updateReseller}
+              onAdjustCredits={workspace.adjustResellerCredits}
+              onDeleteReseller={workspace.deleteReseller}
             />
           )}
 
@@ -1352,6 +1469,26 @@ export default function App() {
   const [deviceIdentity, setDeviceIdentity] = useState<DeviceIdentity>(() =>
     getOrCreateDeviceIdentity(),
   );
+  const [deviceEnv, setDeviceEnv] = useState<DeviceEnvironmentInfo>(() => {
+    const detected = detectDeviceEnvironment();
+    applyDeviceEnvironmentToDom(detected);
+    return detected;
+  });
+
+  useEffect(() => {
+    const updateEnv = () => {
+      const detected = detectDeviceEnvironment();
+      applyDeviceEnvironmentToDom(detected);
+      setDeviceEnv(detected);
+    };
+    updateEnv();
+    window.addEventListener('resize', updateEnv);
+    window.addEventListener('orientationchange', updateEnv);
+    return () => {
+      window.removeEventListener('resize', updateEnv);
+      window.removeEventListener('orientationchange', updateEnv);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1373,7 +1510,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       {IS_PLAYER_ONLY_APP ? (
-        <StandalonePlayerShell deviceIdentity={deviceIdentity} />
+        <StandalonePlayerShell deviceIdentity={deviceIdentity} deviceEnv={deviceEnv} />
       ) : (
         <AdminWorkspaceShell deviceIdentity={deviceIdentity} />
       )}

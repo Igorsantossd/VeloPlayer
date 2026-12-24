@@ -9,6 +9,7 @@ export type NavSection =
   | 'overview'
   | 'devices'
   | 'branches'
+  | 'resellers'
   | 'security'
   | 'pix'
   | 'servers'
@@ -48,6 +49,7 @@ export interface WorkspaceBranding {
   pixMonthlyPriceCents?: number;
   pixMonthlyDays?: number;
   pixApiBaseUrl?: string;
+  christianThemeEnabled?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -101,6 +103,7 @@ export interface DeviceConfigRecord {
   supportContact: string;
   disclaimerText: string;
   serverDns: string;
+  branchId?: string;
   playlistUrl: string;
   epgUrl?: string;
   status: DeviceStatus;
@@ -120,6 +123,7 @@ export interface DeviceConfigRecord {
   pixMonthlyPriceCents?: number;
   pixMonthlyDays?: number;
   pixApiBaseUrl?: string;
+  christianThemeEnabled?: boolean;
   updatedAt?: Timestamp;
 }
 
@@ -204,6 +208,7 @@ export interface PublicPixOffer {
   pixMonthlyDays: number;
   pixApiBaseUrl: string;
   firstAccessBackdropUrl?: string;
+  christianThemeEnabled?: boolean;
   updatedAt?: Timestamp;
 }
 
@@ -220,6 +225,24 @@ export interface BranchRecord {
   status: BranchStatus;
   maxDevices: number;
   notes: string;
+  accessEmail?: string;
+  accessUid?: string;
+  accessEnabled?: boolean;
+  canAddDevices?: boolean;
+  canToggleDevices?: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface BranchMemberRecord {
+  uid: string;
+  ownerId: string;
+  branchId: string;
+  email: string;
+  role: 'branch';
+  active: boolean;
+  canAddDevices: boolean;
+  canToggleDevices: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -266,6 +289,38 @@ export interface DeviceAccessLogRecord {
   appVersion: string;
   platform: 'android' | 'web';
   createdAt?: Timestamp;
+}
+
+export type ResellerStatus = 'active' | 'paused';
+
+export interface ResellerPlanRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  credits: number;
+  priceCents: number;
+  durationDays: number;
+  maxDevices: number;
+  status: ResellerStatus;
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface ResellerRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  contact: string;
+  email: string;
+  planId: string;
+  planNameSnapshot: string;
+  creditsBalance: number;
+  status: ResellerStatus;
+  expiresAt: string;
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
 }
 
 export type MediaSection = 'live' | 'movies' | 'series';
@@ -319,9 +374,13 @@ export const SCHEMA_LIMITS = {
   MANAGER_NAME_MAX: 80,
   CITY_MAX: 80,
   STATE_MAX: 40,
+  ACCESS_EMAIL_MAX: 160,
   IP_RULE_LABEL_MAX: 80,
   IP_RULE_VALUE_MAX: 80,
   ACCESS_REASON_MAX: 160,
+  RESELLER_NAME_MAX: 80,
+  RESELLER_CONTACT_MAX: 120,
+  RESELLER_PLAN_NAME_MAX: 80,
 } as const;
 
 export const SCHEMA_PATTERNS = {
@@ -397,6 +456,8 @@ export const ACCENT_PRESETS: Record<
 export const DEFAULT_BACKDROP_PATH = '';
 export const DEFAULT_FIRST_ACCESS_BACKDROP_PATH =
   '/src/assets/images/futuristic_player_backdrop_1798118430180.jpg';
+export const DEFAULT_CHRISTIAN_BACKDROP_PATH =
+  '/src/assets/images/christian_theme_backdrop_1798121775713.jpg';
 export const ADMIN_BANNER_PATH = '';
 
 export const LAYOUT_THEME_OPTIONS: {
@@ -442,4 +503,5 @@ export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   updateNotes: '',
   updateMandatory: false,
   updateActive: false,
+  christianThemeEnabled: false,
 };

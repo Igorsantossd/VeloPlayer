@@ -33,6 +33,7 @@
         "updateNotes": { "type": "string", "description": "Notas exibidas aos clientes ao atualizar o app." },
         "updateMandatory": { "type": "boolean", "description": "Quando verdadeiro, obriga o cliente a atualizar para continuar." },
         "updateActive": { "type": "boolean", "description": "Ativa ou pausa o aviso automático de atualização nos aparelhos." },
+        "christianThemeEnabled": { "type": "boolean", "description": "Aplica o Tema Cristão em tempo real na tela inicial e no player dos APKs." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -130,6 +131,7 @@
         "supportContact": { "type": "string" },
         "disclaimerText": { "type": "string" },
         "serverDns": { "type": "string" },
+        "branchId": { "type": "string", "description": "ID opcional da filial responsável pelo dispositivo." },
         "playlistUrl": { "type": "string" },
         "epgUrl": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "suspended"] },
@@ -149,6 +151,7 @@
         "pixMonthlyPriceCents": { "type": "integer" },
         "pixMonthlyDays": { "type": "integer" },
         "pixApiBaseUrl": { "type": "string" },
+        "christianThemeEnabled": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -326,6 +329,7 @@
         "pixMonthlyDays": { "type": "integer" },
         "pixApiBaseUrl": { "type": "string" },
         "firstAccessBackdropUrl": { "type": "string" },
+        "christianThemeEnabled": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -343,7 +347,7 @@
     },
     "Branch": {
       "title": "Branch",
-      "description": "Filial ou unidade regional gerenciada pelo administrador para agrupar dispositivos.",
+      "description": "Filial ou unidade regional gerenciada pelo administrador, com acesso próprio opcional.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -355,10 +359,32 @@
         "status": { "type": "string", "enum": ["active", "paused"] },
         "maxDevices": { "type": "integer" },
         "notes": { "type": "string" },
+        "accessEmail": { "type": "string", "description": "E-mail exclusivo de login da filial." },
+        "accessUid": { "type": "string", "description": "UID da conta de acesso vinculada no Firebase Auth." },
+        "accessEnabled": { "type": "boolean", "description": "Ativa ou revoga imediatamente o acesso da filial." },
+        "canAddDevices": { "type": "boolean", "description": "Permite que a filial cadastre novos dispositivos." },
+        "canToggleDevices": { "type": "boolean", "description": "Permite que a filial edite, renove ou suspenda seus dispositivos." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "name", "code", "managerName", "city", "state", "status", "maxDevices", "notes", "createdAt", "updatedAt"]
+    },
+    "BranchMember": {
+      "title": "BranchMember",
+      "description": "Vínculo RBAC mapeando o UID autenticado de um operador de filial para um único ownerId e branchId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["branch"] },
+        "active": { "type": "boolean" },
+        "canAddDevices": { "type": "boolean" },
+        "canToggleDevices": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "branchId", "email", "role", "active", "canAddDevices", "canToggleDevices", "createdAt", "updatedAt"]
     },
     "IpRule": {
       "title": "IpRule",
@@ -413,6 +439,44 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "macAddress", "deviceKeyPrefix", "ip", "country", "countryCode", "region", "city", "isp", "action", "blockReason", "appVersion", "platform", "createdAt"]
+    },
+    "ResellerPlan": {
+      "title": "ResellerPlan",
+      "description": "Plano de revenda com créditos, valor, prazo em dias e limite de aparelhos.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "credits": { "type": "integer" },
+        "priceCents": { "type": "integer" },
+        "durationDays": { "type": "integer" },
+        "maxDevices": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "paused"] },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "credits", "priceCents", "durationDays", "maxDevices", "status", "notes", "createdAt", "updatedAt"]
+    },
+    "Reseller": {
+      "title": "Reseller",
+      "description": "Revendedor cadastrado com vínculo a um plano de revenda e saldo de créditos.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "contact": { "type": "string" },
+        "email": { "type": "string" },
+        "planId": { "type": "string" },
+        "planNameSnapshot": { "type": "string" },
+        "creditsBalance": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "paused"] },
+        "expiresAt": { "type": "string", "description": "Data ISO YYYY-MM-DD ou vazio." },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "contact", "email", "planId", "planNameSnapshot", "creditsBalance", "status", "expiresAt", "notes", "createdAt", "updatedAt"]
     }
   },
   "auth": {
@@ -463,6 +527,10 @@
       "schema": { "$ref": "#/entities/Branch" },
       "description": "Filiais e unidades regionais pertencentes ao administrador."
     },
+    "/branchMembers/{branchUid}": {
+      "schema": { "$ref": "#/entities/BranchMember" },
+      "description": "Controle de acesso RBAC das contas de operadores de filial (somente leitura própria ou pelo dono)."
+    },
     "/workspaces/{ownerId}/ipRules/{ruleId}": {
       "schema": { "$ref": "#/entities/IpRule" },
       "description": "Regras de bloqueio e liberação por IP, CIDR, país ou região."
@@ -474,6 +542,14 @@
     "/deviceAccessLogs/{logId}": {
       "schema": { "$ref": "#/entities/DeviceAccessLog" },
       "description": "Histórico de acessos de cada MAC à rede (IP, país, região, status e versão do app)."
+    },
+    "/workspaces/{ownerId}/resellerPlans/{planId}": {
+      "schema": { "$ref": "#/entities/ResellerPlan" },
+      "description": "Planos de revenda com créditos, valor e validade gerenciados pelo administrador."
+    },
+    "/workspaces/{ownerId}/resellers/{resellerId}": {
+      "schema": { "$ref": "#/entities/Reseller" },
+      "description": "Revendedores vinculados aos planos e controle de saldo de créditos."
     }
   }
 }

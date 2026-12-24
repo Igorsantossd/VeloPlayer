@@ -248,6 +248,7 @@ export interface ClientPixOfferResponse {
   monthlyPriceCents?: number;
   monthlyDays?: number;
   firstAccessBackdropUrl?: string;
+  christianThemeEnabled?: boolean;
 }
 
 export interface ClientSelfPixCreateResponse {

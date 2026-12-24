@@ -49,6 +49,7 @@ import { isNativeExoPlayerAvailable, playWithNativeExoPlayer } from '../lib/nati
 import { formatIsoPtBr, isValidHttpUrl } from '../lib/validators';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
 import { BrandLogo } from './BrandLogo';
+import christianBackdropAsset from '../assets/images/christian_theme_backdrop_1798121775713.jpg';
 
 interface MediaPlayerViewProps {
   branding: WorkspaceBranding;
@@ -211,6 +212,7 @@ export function MediaPlayerView({
   const hasActiveAnnouncement = Boolean(
     branding.announcementActive && (announcementTitle || announcementBody),
   );
+  const isChristianTheme = Boolean(branding.christianThemeEnabled);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerShellRef = useRef<HTMLDivElement | null>(null);
@@ -956,7 +958,14 @@ export function MediaPlayerView({
             background: `radial-gradient(circle at 18% 18%, ${accent.soft}, transparent 52%), radial-gradient(circle at 86% 85%, rgba(30,41,59,0.45), transparent 55%), #07090D`,
           }}
         >
-          {canShowBackdropImg && (
+          {isChristianTheme ? (
+            <img
+              src={christianBackdropAsset}
+              alt="Fundo sereno do Tema Cristão"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"
+            />
+          ) : canShowBackdropImg ? (
             <img
               src={branding.backdropUrl}
               alt="Fundo personalizável do portal"
@@ -964,8 +973,15 @@ export function MediaPlayerView({
               onError={() => setBackdropFailed(true)}
               className="absolute inset-0 w-full h-full object-cover opacity-35 pointer-events-none"
             />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-b from-[#07090D]/55 via-[#07090D]/45 to-[#07090D]/85 pointer-events-none" />
+          ) : null}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background: isChristianTheme
+                ? 'linear-gradient(180deg, rgba(7,9,13,0.48) 0%, rgba(7,9,13,0.42) 48%, rgba(7,9,13,0.88) 100%), radial-gradient(circle at 80% 18%, rgba(251,191,36,0.16), transparent 55%)'
+                : 'linear-gradient(180deg, rgba(7,9,13,0.55) 0%, rgba(7,9,13,0.45) 50%, rgba(7,9,13,0.85) 100%)',
+            }}
+          />
 
           {/* Portal Top Row: Brand + Live Clock & Date */}
           <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">

@@ -237,6 +237,7 @@ export async function fetchPublicOfferFromFirestore(ownerId: string): Promise<{
   pixMonthlyDays: number;
   pixApiBaseUrl: string;
   firstAccessBackdropUrl: string;
+  christianThemeEnabled: boolean;
 } | null> {
   const cleanOwner = ownerId.trim();
   if (!cleanOwner || !/^[a-zA-Z0-9_-]+$/.test(cleanOwner)) return null;
@@ -283,6 +284,7 @@ export async function fetchPublicOfferFromFirestore(ownerId: string): Promise<{
           : parseInt(String(rawDays ?? '30'), 10) || 30,
       pixApiBaseUrl: f.pixApiBaseUrl?.stringValue ?? '',
       firstAccessBackdropUrl: f.firstAccessBackdropUrl?.stringValue ?? '',
+      christianThemeEnabled: Boolean(f.christianThemeEnabled?.booleanValue),
     };
   } catch {
     return null;

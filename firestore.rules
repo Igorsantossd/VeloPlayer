@@ -13,6 +13,21 @@ service cloud.firestore {
     function isValidId(id) { return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
     function isValidHash(hash) { return hash is string && hash.size() == 64 && hash.matches('^[0-9a-f]{64}$'); }
     function isOwner(ownerId) { return isVerified() && request.auth.uid == ownerId; }
+    function hasBranchMemberDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/branchMembers/$(request.auth.uid));
+    }
+    function branchMemberData() {
+      return get(/databases/$(database)/documents/branchMembers/$(request.auth.uid)).data;
+    }
+    function isActiveBranchMember(ownerId) {
+      return hasBranchMemberDoc()
+        && branchMemberData().ownerId == ownerId
+        && branchMemberData().role == 'branch'
+        && branchMemberData().active == true;
+    }
+    function isBranchMemberOf(ownerId, branchId) {
+      return isActiveBranchMember(ownerId) && branchMemberData().branchId == branchId;
+    }
 
     function isOptionalHttpOrAssetUrl(url, maxLen) {
       return url is string && url.size() <= maxLen && (
@@ -46,6 +61,7 @@ service cloud.firestore {
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
+          'christianThemeEnabled',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
@@ -72,6 +88,7 @@ service cloud.firestore {
         && (!('updateNotes' in data) || (data.updateNotes is string && data.updateNotes.size() <= 500))
         && (!('updateMandatory' in data) || data.updateMandatory is bool)
         && (!('updateActive' in data) || data.updateActive is bool)
+        && (!('christianThemeEnabled' in data) || data.christianThemeEnabled is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -103,7 +120,7 @@ service cloud.firestore {
           'serverDnsSnapshot', 'branchId', 'playlistUrl', 'status', 'expiresAt', 'notes',
           'createdAt', 'updatedAt'
         ])
-        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.ownerId is string && data.ownerId == ownerId
         && data.macAddress is string && data.macAddress.size() == 17
         && data.macAddress.matches('^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 80
@@ -146,11 +163,12 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'serverDns', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
+          'serverDns', 'branchId', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays', 'pixApiBaseUrl',
+          'christianThemeEnabled',
           'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
@@ -164,6 +182,7 @@ service cloud.firestore {
         && data.supportContact is string && data.supportContact.size() <= 120
         && data.disclaimerText is string && data.disclaimerText.size() <= 240
         && isOptionalHttpUrl(data.serverDns, 300)
+        && (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128 && data.branchId.matches('^$|^[a-zA-Z0-9_\\-]+$')))
         && isOptionalHttpUrl(data.playlistUrl, 500)
         && (!('epgUrl' in data) || isOptionalHttpUrl(data.epgUrl, 500))
         && data.status in ['active', 'suspended']
@@ -184,6 +203,7 @@ service cloud.firestore {
         && (!('pixMonthlyPriceCents' in data) || (data.pixMonthlyPriceCents is int && data.pixMonthlyPriceCents >= 100 && data.pixMonthlyPriceCents <= 10000000))
         && (!('pixMonthlyDays' in data) || (data.pixMonthlyDays is int && data.pixMonthlyDays >= 1 && data.pixMonthlyDays <= 3650))
         && (!('pixApiBaseUrl' in data) || isOptionalHttpsUrl(data.pixApiBaseUrl, 300))
+        && (!('christianThemeEnabled' in data) || data.christianThemeEnabled is bool)
         && data.updatedAt is timestamp;
     }
 
@@ -191,26 +211,43 @@ service cloud.firestore {
       allow get: if isValidHash(lookupHash);
       allow list: if false;
       allow create: if isValidHash(lookupHash)
-        && isVerified()
         && isValidDeviceConfig(incoming())
-        && incoming().ownerId == request.auth.uid
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (isVerified() && incoming().ownerId == request.auth.uid)
+          ||
+          (
+            ('branchId' in incoming())
+            && isBranchMemberOf(incoming().ownerId, incoming().branchId)
+            && branchMemberData().canAddDevices == true
+          )
+        );
       allow update: if isValidHash(lookupHash)
-        && isVerified()
         && isValidDeviceConfig(incoming())
-        && existing().ownerId == request.auth.uid
         && incoming().ownerId == existing().ownerId
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName', 'tagline', 'logoUrl', 'backdropUrl', 'firstAccessBackdropUrl',
           'accentColor', 'supportContact', 'disclaimerText',
-          'serverDns', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
+          'serverDns', 'branchId', 'playlistUrl', 'epgUrl', 'status', 'expiresAt',
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays', 'pixApiBaseUrl',
+          'christianThemeEnabled',
           'updatedAt'
-        ]);
+        ])
+        && (
+          (isVerified() && existing().ownerId == request.auth.uid)
+          ||
+          (
+            ('branchId' in existing())
+            && ('branchId' in incoming())
+            && incoming().branchId == existing().branchId
+            && isBranchMemberOf(existing().ownerId, existing().branchId)
+            && branchMemberData().canToggleDevices == true
+          )
+        );
       allow delete: if isValidHash(lookupHash)
         && isVerified()
         && existing().ownerId == request.auth.uid;
@@ -259,7 +296,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'appName', 'accentColor', 'supportContact',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays',
-          'pixApiBaseUrl', 'firstAccessBackdropUrl', 'updatedAt'
+          'pixApiBaseUrl', 'firstAccessBackdropUrl', 'christianThemeEnabled', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId)
         && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
@@ -271,6 +308,7 @@ service cloud.firestore {
         && data.pixMonthlyDays is int && data.pixMonthlyDays >= 1 && data.pixMonthlyDays <= 3650
         && isOptionalHttpsUrl(data.pixApiBaseUrl, 300)
         && (!('firstAccessBackdropUrl' in data) || isOptionalHttpOrAssetUrl(data.firstAccessBackdropUrl, 500))
+        && (!('christianThemeEnabled' in data) || data.christianThemeEnabled is bool)
         && data.updatedAt is timestamp;
     }
 
@@ -289,7 +327,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'appName', 'accentColor', 'supportContact',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays',
-          'pixApiBaseUrl', 'firstAccessBackdropUrl', 'updatedAt'
+          'pixApiBaseUrl', 'firstAccessBackdropUrl', 'christianThemeEnabled', 'updatedAt'
         ]);
       allow delete: if isValidId(ownerId) && isOwner(ownerId);
     }
@@ -400,6 +438,7 @@ service cloud.firestore {
           'layoutTheme', 'announcementTitle', 'announcementBody', 'announcementActive',
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
+          'christianThemeEnabled',
           'updatedAt'
         ]);
       allow delete: if isValidId(ownerId) && isOwner(ownerId);
@@ -427,48 +466,81 @@ service cloud.firestore {
       }
 
       match /devices/{deviceId} {
-        allow get: if isValidId(ownerId) && isValidId(deviceId) && isOwner(ownerId);
-        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(ownerId) && isValidId(deviceId) && (
+          isOwner(ownerId)
+          || (('branchId' in existing()) && isBranchMemberOf(ownerId, existing().branchId))
+        );
+        allow list: if (isOwner(ownerId) && existing().ownerId == request.auth.uid)
+          || (
+            isActiveBranchMember(ownerId)
+            && ('branchId' in existing())
+            && existing().branchId == branchMemberData().branchId
+          );
         allow create: if isValidId(ownerId)
           && isValidId(deviceId)
-          && isOwner(ownerId)
           && isValidDevice(incoming(), ownerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && (incoming().serverId == '' || exists(/databases/$(database)/documents/workspaces/$(ownerId)/servers/$(incoming().serverId)));
+          && (
+            (
+              isOwner(ownerId)
+              && (incoming().serverId == '' || exists(/databases/$(database)/documents/workspaces/$(ownerId)/servers/$(incoming().serverId)))
+            )
+            ||
+            (
+              ('branchId' in incoming())
+              && isBranchMemberOf(ownerId, incoming().branchId)
+              && branchMemberData().canAddDevices == true
+              && incoming().serverId == ''
+            )
+          );
         allow update: if isValidId(ownerId)
           && isValidId(deviceId)
-          && isOwner(ownerId)
           && isValidDevice(incoming(), ownerId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            (incoming().diff(existing()).affectedKeys().hasOnly([
-              'macAddress', 'clientName', 'deviceKey', 'serverId', 'branchId',
-              'serverDnsSnapshot', 'playlistUrl', 'status', 'expiresAt', 'notes', 'updatedAt'
-            ]) && (
-              incoming().serverId == '' ||
-              incoming().serverId == existing().serverId ||
-              exists(/databases/$(database)/documents/workspaces/$(ownerId)/servers/$(incoming().serverId))
-            ) && (
-              !('branchId' in incoming()) ||
-              incoming().branchId == '' ||
-              (('branchId' in existing()) && incoming().branchId == existing().branchId) ||
-              exists(/databases/$(database)/documents/workspaces/$(ownerId)/branches/$(incoming().branchId))
-            ))
+            (
+              isOwner(ownerId)
+              && (
+                (incoming().diff(existing()).affectedKeys().hasOnly([
+                  'macAddress', 'clientName', 'deviceKey', 'serverId', 'branchId',
+                  'serverDnsSnapshot', 'playlistUrl', 'status', 'expiresAt', 'notes', 'updatedAt'
+                ]) && (
+                  incoming().serverId == '' ||
+                  incoming().serverId == existing().serverId ||
+                  exists(/databases/$(database)/documents/workspaces/$(ownerId)/servers/$(incoming().serverId))
+                ) && (
+                  !('branchId' in incoming()) ||
+                  incoming().branchId == '' ||
+                  (('branchId' in existing()) && incoming().branchId == existing().branchId) ||
+                  exists(/databases/$(database)/documents/workspaces/$(ownerId)/branches/$(incoming().branchId))
+                ))
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['branchId', 'updatedAt'])
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'updatedAt'])
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'playlistUrl', 'updatedAt'])
+                ||
+                (incoming().serverId == '' && incoming().diff(existing()).affectedKeys().hasOnly(['serverId', 'serverDnsSnapshot', 'updatedAt']))
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt', 'status', 'updatedAt'])
+              )
+            )
             ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['branchId', 'updatedAt'])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'updatedAt'])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['serverDnsSnapshot', 'playlistUrl', 'updatedAt'])
-            ||
-            (incoming().serverId == '' && incoming().diff(existing()).affectedKeys().hasOnly(['serverId', 'serverDnsSnapshot', 'updatedAt']))
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt', 'status', 'updatedAt'])
+            (
+              ('branchId' in existing())
+              && isBranchMemberOf(ownerId, existing().branchId)
+              && branchMemberData().canToggleDevices == true
+              && incoming().branchId == existing().branchId
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'clientName', 'status', 'expiresAt', 'notes', 'updatedAt'
+              ])
+            )
           );
         allow delete: if isValidId(ownerId) && isValidId(deviceId) && isOwner(ownerId);
       }
@@ -545,7 +617,9 @@ service cloud.firestore {
       }
 
       match /branches/{branchId} {
-        allow get: if isValidId(ownerId) && isValidId(branchId) && isOwner(ownerId);
+        allow get: if isValidId(ownerId) && isValidId(branchId) && (
+          isOwner(ownerId) || isBranchMemberOf(ownerId, branchId)
+        );
         allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
         allow create: if isValidId(ownerId)
           && isValidId(branchId)
@@ -561,7 +635,9 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'code', 'managerName', 'city', 'state', 'status', 'maxDevices', 'notes', 'updatedAt'
+            'name', 'code', 'managerName', 'city', 'state', 'status', 'maxDevices', 'notes',
+            'accessEmail', 'accessUid', 'accessEnabled', 'canAddDevices', 'canToggleDevices',
+            'updatedAt'
           ]);
         allow delete: if isValidId(ownerId) && isValidId(branchId) && isOwner(ownerId);
       }
@@ -587,6 +663,51 @@ service cloud.firestore {
           ]);
         allow delete: if isValidId(ownerId) && isValidId(ruleId) && isOwner(ownerId);
       }
+
+      match /resellerPlans/{planId} {
+        allow get: if isValidId(ownerId) && isValidId(planId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId)
+          && isValidId(planId)
+          && isOwner(ownerId)
+          && isValidResellerPlan(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId)
+          && isValidId(planId)
+          && isOwner(ownerId)
+          && isValidResellerPlan(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'credits', 'priceCents', 'durationDays', 'maxDevices', 'status', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(ownerId) && isValidId(planId) && isOwner(ownerId);
+      }
+
+      match /resellers/{resellerId} {
+        allow get: if isValidId(ownerId) && isValidId(resellerId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId)
+          && isValidId(resellerId)
+          && isOwner(ownerId)
+          && isValidReseller(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId)
+          && isValidId(resellerId)
+          && isOwner(ownerId)
+          && isValidReseller(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'contact', 'email', 'planId', 'planNameSnapshot',
+            'creditsBalance', 'status', 'expiresAt', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(ownerId) && isValidId(resellerId) && isOwner(ownerId);
+      }
     }
 
     function isStringListBounded(listVal, maxLen) {
@@ -602,7 +723,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'code', 'managerName', 'city', 'state',
-          'status', 'maxDevices', 'notes', 'createdAt', 'updatedAt'
+          'status', 'maxDevices', 'notes',
+          'accessEmail', 'accessUid', 'accessEnabled', 'canAddDevices', 'canToggleDevices',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
@@ -614,8 +737,56 @@ service cloud.firestore {
         && data.status in ['active', 'paused']
         && data.maxDevices is int && data.maxDevices >= 0 && data.maxDevices <= 100000
         && data.notes is string && data.notes.size() <= 240
+        && (!('accessEmail' in data) || (data.accessEmail is string && data.accessEmail.size() <= 160))
+        && (!('accessUid' in data) || (data.accessUid is string && data.accessUid.size() <= 128 && data.accessUid.matches('^$|^[a-zA-Z0-9_\\-]+$')))
+        && (!('accessEnabled' in data) || data.accessEnabled is bool)
+        && (!('canAddDevices' in data) || data.canAddDevices is bool)
+        && (!('canToggleDevices' in data) || data.canToggleDevices is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidBranchMember(data) {
+      return data.keys().hasAll([
+          'ownerId', 'branchId', 'email', 'role', 'active', 'canAddDevices', 'canToggleDevices',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'branchId', 'email', 'role', 'active', 'canAddDevices', 'canToggleDevices',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.branchId is string && isValidId(data.branchId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role == 'branch'
+        && data.active is bool
+        && data.canAddDevices is bool
+        && data.canToggleDevices is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /branchMembers/{branchUid} {
+      allow get: if isValidId(branchUid) && isSignedIn() && (
+        request.auth.uid == branchUid || isOwner(existing().ownerId)
+      );
+      allow list: if false;
+      allow create: if isValidId(branchUid)
+        && isValidBranchMember(incoming())
+        && isOwner(incoming().ownerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(branchUid)
+        && isValidBranchMember(incoming())
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().branchId == existing().branchId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'active', 'canAddDevices', 'canToggleDevices', 'updatedAt'
+        ]);
+      allow delete: if isValidId(branchUid) && isOwner(existing().ownerId);
     }
 
     function isValidIpRule(data, ownerId) {
@@ -768,6 +939,52 @@ service cloud.firestore {
         && data.newExpiresAt.matches('^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.expiresAtIso is string && data.expiresAtIso.size() <= 40
         && data.approvedAtIso is string && data.approvedAtIso.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResellerPlan(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'credits', 'priceCents', 'durationDays', 'maxDevices',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'credits', 'priceCents', 'durationDays', 'maxDevices',
+          'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.credits is int && data.credits >= 0 && data.credits <= 1000000
+        && data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 100000000
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650
+        && data.maxDevices is int && data.maxDevices >= 0 && data.maxDevices <= 1000000
+        && data.status in ['active', 'paused']
+        && data.notes is string && data.notes.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReseller(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'contact', 'email', 'planId', 'planNameSnapshot',
+          'creditsBalance', 'status', 'expiresAt', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'contact', 'email', 'planId', 'planNameSnapshot',
+          'creditsBalance', 'status', 'expiresAt', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.contact is string && data.contact.size() <= 120
+        && data.email is string && data.email.size() <= 160
+        && data.planId is string && data.planId.size() <= 128
+        && data.planId.matches('^$|^[a-zA-Z0-9_\\-]+$')
+        && data.planNameSnapshot is string && data.planNameSnapshot.size() <= 80
+        && data.creditsBalance is int && data.creditsBalance >= 0 && data.creditsBalance <= 10000000
+        && data.status in ['active', 'paused']
+        && data.expiresAt is string && data.expiresAt.size() <= 10
+        && data.expiresAt.matches('^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.notes is string && data.notes.size() <= 240
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

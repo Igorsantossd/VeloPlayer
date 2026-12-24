@@ -1,5 +1,6 @@
-import { initializeApp } from 'firebase/app';
+import { deleteApp, getApps, initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -88,6 +89,25 @@ export async function resendVerificationMail(user: User): Promise<void> {
 
 export async function sendAdminPasswordReset(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function createBranchAuthAccount(
+  email: string,
+  password: string,
+): Promise<{ uid: string; email: string }> {
+  const cleanEmail = email.trim().toLowerCase();
+  const appName = `vp-branch-provision-${Date.now()}`;
+  const existing = getApps().find((a) => a.name === appName);
+  const secondaryApp = existing ?? initializeApp(firebaseConfig, appName);
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    const credential = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    const uid = credential.user.uid;
+    await signOut(secondaryAuth);
+    return { uid, email: cleanEmail };
+  } finally {
+    await deleteApp(secondaryApp).catch(() => undefined);
+  }
 }
 
 export async function logoutAccount(): Promise<void> {

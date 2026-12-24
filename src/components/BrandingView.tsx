@@ -14,6 +14,7 @@ import type { BrandingDraft } from '../hooks/useWorkspace';
 import { isValidHttpUrl, sanitizeQuotaMessage } from '../lib/validators';
 import { BrandLogo } from './BrandLogo';
 import futuristicBackdropAsset from '../assets/images/futuristic_player_backdrop_1798118430180.jpg';
+import christianBackdropAsset from '../assets/images/christian_theme_backdrop_1798121775713.jpg';
 
 interface BrandingViewProps {
   branding: WorkspaceBranding;
@@ -35,6 +36,7 @@ function buildDraft(branding: WorkspaceBranding): BrandingDraft {
     announcementTitle: branding.announcementTitle ?? '',
     announcementBody: branding.announcementBody ?? '',
     announcementActive: Boolean(branding.announcementActive),
+    christianThemeEnabled: Boolean(branding.christianThemeEnabled),
   };
 }
 
@@ -224,23 +226,66 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
               <div className="mt-2.5 relative h-24 rounded-lg overflow-hidden border border-[#232A3B] bg-[#04070D]">
                 <img
                   src={
-                    draft.firstAccessBackdropUrl &&
-                    draft.firstAccessBackdropUrl !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
-                      ? draft.firstAccessBackdropUrl
-                      : futuristicBackdropAsset
+                    draft.christianThemeEnabled
+                      ? christianBackdropAsset
+                      : draft.firstAccessBackdropUrl &&
+                          draft.firstAccessBackdropUrl !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
+                        ? draft.firstAccessBackdropUrl
+                        : futuristicBackdropAsset
                   }
                   alt="Prévia do fundo do primeiro acesso"
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-center opacity-80"
+                  className="w-full h-full object-cover object-center opacity-85"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#04070D]/80 via-transparent to-transparent flex items-end p-2">
                   <span className="text-[11px] font-medium text-slate-200">
-                    {draft.firstAccessBackdropUrl &&
-                    draft.firstAccessBackdropUrl !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
-                      ? 'Imagem personalizada ativa'
-                      : 'Fundo futurista padrão'}
+                    {draft.christianThemeEnabled
+                      ? 'Tema Cristão ativo (substitui o fundo em tempo real)'
+                      : draft.firstAccessBackdropUrl &&
+                          draft.firstAccessBackdropUrl !== DEFAULT_FIRST_ACCESS_BACKDROP_PATH
+                        ? 'Imagem personalizada ativa'
+                        : 'Fundo futurista padrão'}
                   </span>
                 </div>
+              </div>
+            </div>
+
+            <div
+              className={`rounded-xl border p-4 transition-colors ${
+                draft.christianThemeEnabled
+                  ? 'border-amber-400/45 bg-amber-500/[0.07]'
+                  : 'border-[#232A3B] bg-[#0B0E14]/80'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-semibold text-white">Tema Cristão (em tempo real)</p>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Opcional. Quando ativado, aplica imediatamente um visual sereno com amanhecer
+                    dourado, cruz discreta e mensagem de paz na tela inicial e no player dos APKs,
+                    sem precisar reinstalar o aplicativo.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center gap-2.5 cursor-pointer shrink-0 select-none min-h-[40px]">
+                  <input
+                    type="checkbox"
+                    checked={draft.christianThemeEnabled}
+                    onChange={(e) =>
+                      setDraft({ ...draft, christianThemeEnabled: e.target.checked })
+                    }
+                    className="sr-only peer"
+                  />
+                  <span className="w-11 h-6 rounded-full bg-slate-700 peer-checked:bg-amber-500 transition-colors relative">
+                    <span
+                      className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${
+                        draft.christianThemeEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </span>
+                  <span className="text-xs font-semibold text-slate-100 whitespace-nowrap">
+                    {draft.christianThemeEnabled ? 'Ativado' : 'Desativado'}
+                  </span>
+                </label>
               </div>
             </div>
 
@@ -429,6 +474,7 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
                   announcementTitle: DEFAULT_BRANDING.announcementTitle ?? '',
                   announcementBody: DEFAULT_BRANDING.announcementBody ?? '',
                   announcementActive: Boolean(DEFAULT_BRANDING.announcementActive),
+                  christianThemeEnabled: Boolean(DEFAULT_BRANDING.christianThemeEnabled),
                 });
                 setError('');
               }}
@@ -467,12 +513,23 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
           </div>
 
           <div
-            className="relative aspect-video rounded-xl overflow-hidden border border-[#232A3B] flex flex-col justify-between p-4"
+            className={`relative aspect-video rounded-xl overflow-hidden border flex flex-col justify-between p-4 ${
+              draft.christianThemeEnabled ? 'border-amber-400/45' : 'border-[#232A3B]'
+            }`}
             style={{
-              background: `radial-gradient(circle at 20% 20%, ${accent.soft}, transparent 60%), #07090D`,
+              background: draft.christianThemeEnabled
+                ? 'radial-gradient(circle at 80% 18%, rgba(251,191,36,0.22), transparent 55%), #07090D'
+                : `radial-gradient(circle at 20% 20%, ${accent.soft}, transparent 60%), #07090D`,
             }}
           >
-            {canShowBackdropImg && (
+            {draft.christianThemeEnabled ? (
+              <img
+                src={christianBackdropAsset}
+                alt="Prévia do Tema Cristão"
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-70"
+              />
+            ) : canShowBackdropImg ? (
               <img
                 src={draft.backdropUrl}
                 alt="Prévia do plano de fundo selecionado"
@@ -480,8 +537,8 @@ export function BrandingView({ branding, onSave }: BrandingViewProps) {
                 onError={() => setPreviewFailed(true)}
                 className="absolute inset-0 w-full h-full object-cover opacity-45"
               />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/95 via-[#07090D]/60 to-[#07090D]/40" />
+            ) : null}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#07090D]/92 via-[#07090D]/52 to-[#07090D]/38" />
 
             {/* Top bar preview */}
             <div className="relative z-10 flex items-center justify-between gap-2">
