@@ -247,6 +247,49 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId == request.auth.uid;
     }
 
+    function isValidPublicPixOffer(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'appName', 'accentColor', 'supportContact',
+          'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays',
+          'pixApiBaseUrl', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'appName', 'accentColor', 'supportContact',
+          'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays',
+          'pixApiBaseUrl', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && isValidId(data.ownerId)
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
+        && data.accentColor in ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate']
+        && data.supportContact is string && data.supportContact.size() <= 120
+        && data.pixEnabled is bool
+        && data.pixPlanTitle is string && data.pixPlanTitle.size() >= 1 && data.pixPlanTitle.size() <= 80
+        && data.pixMonthlyPriceCents is int && data.pixMonthlyPriceCents >= 100 && data.pixMonthlyPriceCents <= 10000000
+        && data.pixMonthlyDays is int && data.pixMonthlyDays >= 1 && data.pixMonthlyDays <= 3650
+        && isOptionalHttpsUrl(data.pixApiBaseUrl, 300)
+        && data.updatedAt is timestamp;
+    }
+
+    match /publicPixOffers/{ownerId} {
+      allow get: if isValidId(ownerId);
+      allow list: if false;
+      allow create: if isValidId(ownerId)
+        && isOwner(ownerId)
+        && isValidPublicPixOffer(incoming(), ownerId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ownerId)
+        && isOwner(ownerId)
+        && isValidPublicPixOffer(incoming(), ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'appName', 'accentColor', 'supportContact',
+          'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays',
+          'pixApiBaseUrl', 'updatedAt'
+        ]);
+      allow delete: if isValidId(ownerId) && isOwner(ownerId);
+    }
+
     function isValidClientPixRequest(data) {
       return data.keys().hasAll([
           'ownerId', 'macAddress', 'mpPaymentId', 'planTitle', 'amountCents',
@@ -254,13 +297,17 @@ service cloud.firestore {
           'status', 'expiresAtIso', 'approvedAtIso', 'processedByAdmin', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'macAddress', 'mpPaymentId', 'planTitle', 'amountCents',
-          'daysToAdd', 'payerEmail', 'qrCode', 'qrCodeBase64', 'ticketUrl',
-          'status', 'expiresAtIso', 'approvedAtIso', 'processedByAdmin', 'updatedAt'
+          'ownerId', 'macAddress', 'deviceKey', 'clientName', 'isNewDevice',
+          'mpPaymentId', 'planTitle', 'amountCents', 'daysToAdd', 'payerEmail',
+          'qrCode', 'qrCodeBase64', 'ticketUrl', 'status', 'expiresAtIso',
+          'approvedAtIso', 'processedByAdmin', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.macAddress is string && data.macAddress.size() == 17
         && data.macAddress.matches('^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
+        && (!('deviceKey' in data) || (data.deviceKey is string && data.deviceKey.size() <= 20 && data.deviceKey.matches('^$|^[A-Z0-9\\-]+$')))
+        && (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 80))
+        && (!('isNewDevice' in data) || data.isNewDevice is bool)
         && data.mpPaymentId is string && data.mpPaymentId.size() >= 4 && data.mpPaymentId.size() <= 32
         && data.mpPaymentId.matches('^[0-9]+$')
         && data.planTitle is string && data.planTitle.size() >= 1 && data.planTitle.size() <= 80
@@ -281,12 +328,25 @@ service cloud.firestore {
       allow get: if isValidHash(lookupHash);
       allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isValidHash(lookupHash)
-        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
         && isValidClientPixRequest(incoming())
-        && incoming().ownerId == get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId
         && incoming().status == 'pending'
         && incoming().processedByAdmin == false
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+            && incoming().ownerId == get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId
+          )
+          ||
+          (
+            ('isNewDevice' in incoming())
+            && incoming().isNewDevice == true
+            && ('deviceKey' in incoming())
+            && incoming().deviceKey.size() >= 4
+            && exists(/databases/$(database)/documents/publicPixOffers/$(incoming().ownerId))
+            && get(/databases/$(database)/documents/publicPixOffers/$(incoming().ownerId)).data.pixEnabled == true
+          )
+        );
       allow update: if isValidHash(lookupHash)
         && isValidClientPixRequest(incoming())
         && incoming().ownerId == existing().ownerId
@@ -295,10 +355,19 @@ service cloud.firestore {
           (isVerified() && existing().ownerId == request.auth.uid)
           ||
           (
-            exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
-            && incoming().status == 'pending'
+            incoming().status == 'pending'
             && incoming().processedByAdmin == false
             && incoming().mpPaymentId != existing().mpPaymentId
+            && (
+              exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+              ||
+              (
+                ('isNewDevice' in incoming())
+                && incoming().isNewDevice == true
+                && exists(/databases/$(database)/documents/publicPixOffers/$(incoming().ownerId))
+                && get(/databases/$(database)/documents/publicPixOffers/$(incoming().ownerId)).data.pixEnabled == true
+              )
+            )
           )
         );
       allow delete: if isValidHash(lookupHash)

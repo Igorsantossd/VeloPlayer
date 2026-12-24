@@ -170,6 +170,9 @@ export interface ClientPixRequestRecord {
   id: string;
   ownerId: string;
   macAddress: string;
+  deviceKey?: string;
+  clientName?: string;
+  isNewDevice?: boolean;
   mpPaymentId: string;
   planTitle: string;
   amountCents: number;
@@ -182,6 +185,19 @@ export interface ClientPixRequestRecord {
   expiresAtIso: string;
   approvedAtIso: string;
   processedByAdmin: boolean;
+  updatedAt?: Timestamp;
+}
+
+export interface PublicPixOffer {
+  ownerId: string;
+  appName: string;
+  accentColor: AccentKey;
+  supportContact: string;
+  pixEnabled: boolean;
+  pixPlanTitle: string;
+  pixMonthlyPriceCents: number;
+  pixMonthlyDays: number;
+  pixApiBaseUrl: string;
   updatedAt?: Timestamp;
 }
 

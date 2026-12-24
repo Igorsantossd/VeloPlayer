@@ -267,6 +267,9 @@
       "properties": {
         "ownerId": { "type": "string" },
         "macAddress": { "type": "string" },
+        "deviceKey": { "type": "string", "description": "Chave do dispositivo informada no primeiro acesso para cadastro automático." },
+        "clientName": { "type": "string", "description": "Nome opcional informado pelo cliente no primeiro acesso." },
+        "isNewDevice": { "type": "boolean", "description": "Verdadeiro quando o pagamento vem da tela inicial de primeiro acesso." },
         "mpPaymentId": { "type": "string" },
         "planTitle": { "type": "string" },
         "amountCents": { "type": "integer" },
@@ -299,6 +302,38 @@
         "expiresAtIso",
         "approvedAtIso",
         "processedByAdmin",
+        "updatedAt"
+      ]
+    },
+    "PublicPixOffer": {
+      "title": "PublicPixOffer",
+      "description": "Oferta pública não-secreta do pacote mensal para primeiro acesso com PIX (sem tokens ou credenciais).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "appName": { "type": "string" },
+        "accentColor": {
+          "type": "string",
+          "enum": ["amber", "emerald", "sky", "rose", "teal", "slate"]
+        },
+        "supportContact": { "type": "string" },
+        "pixEnabled": { "type": "boolean" },
+        "pixPlanTitle": { "type": "string" },
+        "pixMonthlyPriceCents": { "type": "integer" },
+        "pixMonthlyDays": { "type": "integer" },
+        "pixApiBaseUrl": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "appName",
+        "accentColor",
+        "supportContact",
+        "pixEnabled",
+        "pixPlanTitle",
+        "pixMonthlyPriceCents",
+        "pixMonthlyDays",
+        "pixApiBaseUrl",
         "updatedAt"
       ]
     }
@@ -341,7 +376,11 @@
     },
     "/clientPixRequests/{lookupHash}": {
       "schema": { "$ref": "#/entities/ClientPixRequest" },
-      "description": "Solicitações de renovação PIX iniciadas pelo cliente no app, processadas automaticamente pelo painel administrador."
+      "description": "Solicitações de renovação ou primeiro acesso PIX iniciadas pelo cliente no app, processadas automaticamente pelo painel administrador."
+    },
+    "/publicPixOffers/{ownerId}": {
+      "schema": { "$ref": "#/entities/PublicPixOffer" },
+      "description": "Configuração pública do plano mensal PIX (sem segredos) para exibição na tela inicial de primeiro acesso."
     }
   }
 }

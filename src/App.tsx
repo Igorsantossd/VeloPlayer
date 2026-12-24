@@ -33,6 +33,11 @@ import {
 } from './lib/deviceIdentity';
 import { fetchDeviceConfigByIdentity, sendDevicePresenceHeartbeat } from './lib/deviceSync';
 import {
+  fetchClientPixOffer,
+  formatCurrencyBrl,
+  type ClientPixOfferResponse,
+} from './lib/mercadoPago';
+import {
   downloadAndInstallNativeApk,
   getNativeAppInfo,
   isNativeExoPlayerAvailable,
@@ -90,6 +95,8 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   const [updateError, setUpdateError] = useState('');
   const [selfPixOpen, setSelfPixOpen] = useState(false);
   const [pixApprovedExpiry, setPixApprovedExpiry] = useState('');
+  const [firstAccessOffer, setFirstAccessOffer] = useState<ClientPixOfferResponse | null>(null);
+  const [firstAccessPaid, setFirstAccessPaid] = useState(false);
   const nativeUpdaterAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
 
   useEffect(() => {
@@ -170,6 +177,25 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
   const isExpired = syncedConfig ? daysUntilIso(effectiveExpiresAt) < 0 : false;
   const isActiveAndUnlocked = Boolean(syncedConfig && !isSuspended && !isExpired);
   const canSelfRenewPix = Boolean(syncedConfig && syncedConfig.pixEnabled && !isSuspended);
+  const canFirstAccessPix = Boolean(
+    !syncedConfig &&
+      syncState === 'unlinked' &&
+      firstAccessOffer?.enabled &&
+      firstAccessOffer?.ready,
+  );
+
+  // Check if reseller enabled first-access self-service PIX when device is unlinked
+  useEffect(() => {
+    if (syncedConfig || syncState !== 'unlinked') return;
+    let active = true;
+    const ownerHint = String(import.meta.env.VITE_OWNER_ID ?? '').trim();
+    void fetchClientPixOffer('', ownerHint).then((offer) => {
+      if (active && offer) setFirstAccessOffer(offer);
+    });
+    return () => {
+      active = false;
+    };
+  }, [syncedConfig, syncState]);
 
   useEffect(() => {
     void syncWithPanel();
@@ -182,17 +208,20 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [syncWithPanel]);
 
-  // Auto-poll every 15s while waiting for activation, and every 60s when unlocked
-  // so layout theme, branding, announcements, DNS, and suspension sync automatically.
+  // Auto-poll every 4s after first-access PIX payment, 15s while waiting, and 60s when unlocked
   useEffect(() => {
-    const intervalMs = isActiveAndUnlocked && syncedConfig?.playlistUrl ? 60000 : 15000;
+    const intervalMs = firstAccessPaid && !isActiveAndUnlocked
+      ? 4000
+      : isActiveAndUnlocked && syncedConfig?.playlistUrl
+        ? 60000
+        : 15000;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void syncWithPanel(false);
       }
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isActiveAndUnlocked, syncedConfig?.playlistUrl, syncWithPanel]);
+  }, [firstAccessPaid, isActiveAndUnlocked, syncedConfig?.playlistUrl, syncWithPanel]);
 
   const emitPresence = useCallback(() => {
     if (!isActiveAndUnlocked) return;
@@ -376,15 +405,21 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
       ? 'Dispositivo suspenso'
       : isExpired && syncedConfig
         ? 'Licença expirada'
-        : 'Aguardando liberação';
+        : firstAccessPaid
+          ? 'Pagamento confirmado!'
+          : 'Aguardando liberação';
 
     const subtitle = isSuspended
       ? 'Este aparelho foi bloqueado pelo administrador no painel web.'
       : isExpired && syncedConfig
         ? `O acesso venceu em ${formatIsoPtBr(syncedConfig.expiresAt)}.`
-        : syncState === 'error' && syncError
-          ? syncError
-          : 'Informe o MAC e a Chave abaixo ao administrador para liberar o acesso.';
+        : firstAccessPaid
+          ? 'Seu MAC e Chave foram enviados automaticamente para a área de liberados. Abrindo acesso em instantes...'
+          : syncState === 'error' && syncError
+            ? syncError
+            : canFirstAccessPix && firstAccessOffer?.monthlyPriceCents
+              ? `Ative agora mesmo pagando ${formatCurrencyBrl(firstAccessOffer.monthlyPriceCents)} no PIX (${firstAccessOffer.monthlyDays ?? 30} dias) ou informe o MAC e a Chave ao suporte.`
+              : 'Informe o MAC e a Chave abaixo ao administrador para liberar o acesso.';
 
     return (
       <div
@@ -486,14 +521,14 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
             </div>
 
             <div className="flex flex-col gap-2 pt-0.5">
-              {canSelfRenewPix && (
+              {(canSelfRenewPix || canFirstAccessPix) && (
                 <button
                   type="button"
                   onClick={() => setSelfPixOpen(true)}
                   className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg cursor-pointer whitespace-nowrap"
                 >
                   <QrCode className="w-4 h-4 shrink-0" />
-                  Renovar com PIX agora
+                  {canFirstAccessPix ? 'Liberar com PIX agora' : 'Renovar com PIX agora'}
                 </button>
               )}
               <div className="flex items-center gap-2">
@@ -529,13 +564,15 @@ function StandalonePlayerShell({ deviceIdentity }: { deviceIdentity: DeviceIdent
           </div>
         </div>
         {updateModalNode}
-        {selfPixOpen && syncedConfig && (
+        {selfPixOpen && (syncedConfig || firstAccessOffer) && (
           <ClientPixModal
             config={syncedConfig}
+            firstAccessOffer={firstAccessOffer}
             deviceIdentity={deviceIdentity}
             onClose={() => setSelfPixOpen(false)}
-            onPaymentApproved={(nextExpiry) => {
+            onPaymentApproved={(nextExpiry, isNew) => {
               setPixApprovedExpiry(nextExpiry);
+              if (isNew) setFirstAccessPaid(true);
               void syncWithPanel(true);
             }}
           />

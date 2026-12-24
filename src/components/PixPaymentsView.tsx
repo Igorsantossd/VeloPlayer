@@ -123,6 +123,8 @@ export function PixPaymentsView({
   const [customPriceInput, setCustomPriceInput] = useState(formatBrlInput(mercadoPagoConfig.monthlyPriceCents));
   const [customDaysInput, setCustomDaysInput] = useState(String(mercadoPagoConfig.monthlyDays || 30));
   const [customPayerEmail, setCustomPayerEmail] = useState(mercadoPagoConfig.payerEmail || '');
+  const [customPayerName, setCustomPayerName] = useState('');
+  const [customPayerCpf, setCustomPayerCpf] = useState('');
   const [generating, setGenerating] = useState(false);
   const [chargeError, setChargeError] = useState('');
   const [chargeFeedback, setChargeFeedback] = useState('');
@@ -308,6 +310,8 @@ export function PixPaymentsView({
         amountCents,
         daysToAdd,
         payerEmail: customPayerEmail,
+        payerName: customPayerName || undefined,
+        payerCpf: customPayerCpf || undefined,
       });
       setActivePaymentId(created.id);
       setChargeFeedback('QR Code PIX gerado! A renovação ocorrerá automaticamente assim que pago.');
@@ -875,9 +879,50 @@ export function PixPaymentsView({
                 maxLength={SCHEMA_LIMITS.MP_PAYER_EMAIL_MAX}
                 value={customPayerEmail}
                 onChange={(e) => setCustomPayerEmail(e.target.value)}
-                placeholder="Usa o e-mail padrão se vazio"
+                placeholder="cliente@email.com (diferente da sua conta MP)"
                 className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:outline-none"
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Use um e-mail diferente do e-mail da sua conta Mercado Pago vendedora.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="pix-payer-name"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Nome do pagador (opcional)
+                </label>
+                <input
+                  id="pix-payer-name"
+                  type="text"
+                  maxLength={80}
+                  value={customPayerName}
+                  onChange={(e) => setCustomPayerName(e.target.value)}
+                  placeholder="Nome completo"
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="pix-payer-cpf"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  CPF / CNPJ (opcional)
+                </label>
+                <input
+                  id="pix-payer-cpf"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={18}
+                  value={customPayerCpf}
+                  onChange={(e) => setCustomPayerCpf(e.target.value)}
+                  placeholder="Somente números"
+                  className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2 text-sm font-mono text-white placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
             </div>
 
             {chargeError && (

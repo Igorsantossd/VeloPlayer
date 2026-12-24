@@ -88,6 +88,8 @@ export async function createMercadoPagoPix(params: {
   amount: number;
   description: string;
   payerEmail: string;
+  payerName?: string;
+  payerCpf?: string;
   externalReference: string;
   idempotencyKey: string;
   expiresInMinutes?: number;
@@ -129,6 +131,18 @@ export async function syncMercadoPagoVaultToken(
   }
 }
 
+export interface ClientPixOfferResponse {
+  enabled: boolean;
+  ready: boolean;
+  ownerId?: string;
+  appName?: string;
+  accentColor?: string;
+  supportContact?: string;
+  planTitle?: string;
+  monthlyPriceCents?: number;
+  monthlyDays?: number;
+}
+
 export interface ClientSelfPixCreateResponse {
   mpPaymentId: string;
   planTitle: string;
@@ -139,6 +153,7 @@ export interface ClientSelfPixCreateResponse {
   ticketUrl: string;
   expiresAtIso: string;
   status: string;
+  isNewDevice?: boolean;
 }
 
 export interface ClientSelfPixStatusResponse {
@@ -148,11 +163,31 @@ export interface ClientSelfPixStatusResponse {
   daysToAdd: number;
   newExpiresAt: string;
   receiptSig: string;
+  isNewDevice?: boolean;
 }
 
 function resolveClientApiUrl(configuredBase: string, path: string): string {
   const cleanBase = (configuredBase || API_BASE || '').trim().replace(/\/+$/, '');
   return cleanBase ? `${cleanBase}${path}` : path;
+}
+
+export async function fetchClientPixOffer(
+  apiBaseUrl = '',
+  ownerId = '',
+): Promise<ClientPixOfferResponse | null> {
+  const suffix = ownerId ? `?owner=${encodeURIComponent(ownerId)}` : '';
+  try {
+    const response = await fetch(resolveClientApiUrl(apiBaseUrl, `/api/client/pix/offer${suffix}`), {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    const raw = await response.text();
+    if (!raw) return null;
+    return JSON.parse(raw) as ClientPixOfferResponse;
+  } catch {
+    return null;
+  }
 }
 
 async function postClientJson<T>(
@@ -189,14 +224,22 @@ async function postClientJson<T>(
 
 export async function createClientSelfServicePix(
   apiBaseUrl: string,
-  params: { macAddress: string; deviceKey: string; months: number; payerEmail?: string },
+  params: {
+    macAddress: string;
+    deviceKey: string;
+    months: number;
+    payerEmail?: string;
+    clientName?: string;
+    payerCpf?: string;
+    ownerId?: string;
+  },
 ): Promise<ClientSelfPixCreateResponse> {
   return postClientJson<ClientSelfPixCreateResponse>(apiBaseUrl, '/api/client/pix/create', params);
 }
 
 export async function fetchClientSelfServicePixStatus(
   apiBaseUrl: string,
-  params: { macAddress: string; deviceKey: string; mpPaymentId: string },
+  params: { macAddress: string; deviceKey: string; mpPaymentId: string; ownerId?: string },
 ): Promise<ClientSelfPixStatusResponse> {
   return postClientJson<ClientSelfPixStatusResponse>(apiBaseUrl, '/api/client/pix/status', params);
 }

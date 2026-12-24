@@ -127,6 +127,8 @@ export interface GeneratePixDraft {
   amountCents: number;
   daysToAdd: number;
   payerEmail: string;
+  payerName?: string;
+  payerCpf?: string;
 }
 
 export const DEFAULT_MERCADOPAGO_CONFIG: Omit<MercadoPagoConfig, 'ownerId'> = {
@@ -260,6 +262,41 @@ function buildDeviceConfigPayload(
     updateActive: Boolean(branding.updateActive),
     pixEnabled: Boolean(branding.pixEnabled),
     pixPlanTitle: (branding.pixPlanTitle ?? 'Pacote Mensal').slice(0, SCHEMA_LIMITS.MP_PLAN_TITLE_MAX),
+    pixMonthlyPriceCents: Math.max(
+      100,
+      Math.min(10000000, Math.trunc(branding.pixMonthlyPriceCents ?? 3000)),
+    ),
+    pixMonthlyDays: Math.max(1, Math.min(3650, Math.trunc(branding.pixMonthlyDays ?? 30))),
+    pixApiBaseUrl: safePixApiBase,
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildPublicPixOfferPayload(
+  ownerId: string,
+  branding: Pick<
+    WorkspaceBranding,
+    | 'appName'
+    | 'accentColor'
+    | 'supportContact'
+    | 'pixEnabled'
+    | 'pixPlanTitle'
+    | 'pixMonthlyPriceCents'
+    | 'pixMonthlyDays'
+    | 'pixApiBaseUrl'
+  >,
+) {
+  const rawPixApiBase = (branding.pixApiBaseUrl ?? '').trim();
+  const safePixApiBase = isValidOptionalHttpsUrl(rawPixApiBase, SCHEMA_LIMITS.PIX_API_URL_MAX)
+    ? rawPixApiBase
+    : '';
+  return {
+    ownerId,
+    appName: (branding.appName || 'VeloPlayer').slice(0, SCHEMA_LIMITS.APP_NAME_MAX),
+    accentColor: branding.accentColor,
+    supportContact: (branding.supportContact || '').slice(0, SCHEMA_LIMITS.SUPPORT_CONTACT_MAX),
+    pixEnabled: Boolean(branding.pixEnabled),
+    pixPlanTitle: (branding.pixPlanTitle || 'Pacote Mensal').slice(0, SCHEMA_LIMITS.MP_PLAN_TITLE_MAX),
     pixMonthlyPriceCents: Math.max(
       100,
       Math.min(10000000, Math.trunc(branding.pixMonthlyPriceCents ?? 3000)),
@@ -482,6 +519,41 @@ export function useWorkspace() {
     typeof window !== 'undefined' && window.location.origin.startsWith('https://')
       ? window.location.origin
       : '';
+
+  // Keep public non-secret offer synced once both branding and Mercado Pago config are loaded
+  const publicOfferSyncedRef = useRef<string>('');
+  useEffect(() => {
+    if (!uid || !emailVerified || !branding || !mercadoPagoConfig) return;
+    const isEnabled = Boolean(mercadoPagoConfig.enabled && mercadoPagoConfig.accessToken.trim());
+    const signature = [
+      uid,
+      branding.appName,
+      branding.accentColor,
+      branding.supportContact,
+      isEnabled ? '1' : '0',
+      mercadoPagoConfig.planTitle,
+      mercadoPagoConfig.monthlyPriceCents,
+      mercadoPagoConfig.monthlyDays,
+      defaultPixApiBase,
+    ].join('|');
+    if (publicOfferSyncedRef.current === signature) return;
+    publicOfferSyncedRef.current = signature;
+    void setDoc(
+      doc(db, 'publicPixOffers', uid),
+      buildPublicPixOfferPayload(uid, {
+        appName: branding.appName,
+        accentColor: branding.accentColor,
+        supportContact: branding.supportContact,
+        pixEnabled: isEnabled,
+        pixPlanTitle: mercadoPagoConfig.planTitle || 'Pacote Mensal',
+        pixMonthlyPriceCents: mercadoPagoConfig.monthlyPriceCents || 3000,
+        pixMonthlyDays: mercadoPagoConfig.monthlyDays || 30,
+        pixApiBaseUrl: defaultPixApiBase.slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX),
+      }),
+    ).catch(() => {
+      // Non-fatal background sync
+    });
+  }, [uid, emailVerified, branding, mercadoPagoConfig, defaultPixApiBase]);
 
   const effectiveBranding: WorkspaceBranding = {
     ...(branding ?? {
@@ -1327,6 +1399,10 @@ export function useWorkspace() {
             ),
           );
         }
+        batch.set(
+          doc(db, 'publicPixOffers', uid),
+          buildPublicPixOfferPayload(uid, mergedBrandingWithPix),
+        );
         await batch.commit();
 
         await syncMercadoPagoVaultToken(payload.accessToken, payload.enabled);
@@ -1385,6 +1461,8 @@ export function useWorkspace() {
         amount: amountCents / 100,
         description: `${effectiveBranding.appName} - ${planTitle} (${device.clientName})`.slice(0, 120),
         payerEmail,
+        payerName: draft.payerName?.trim() || undefined,
+        payerCpf: draft.payerCpf?.trim() || undefined,
         externalReference: `${id}:${device.id}`,
         idempotencyKey: id,
         expiresInMinutes: 30,
@@ -1630,7 +1708,7 @@ export function useWorkspace() {
           );
           const nextStatus = mapMpStatusToLocal(remote.status);
           if (nextStatus === 'approved') {
-            // Find matching device by lookupHash
+            // Find matching device by lookupHash (works for both renewals and retries)
             let matchedDevice: ClientDevice | null = null;
             for (const dev of devices) {
               const h = await computeDeviceLookupHash(dev.macAddress, dev.deviceKey);
@@ -1645,15 +1723,34 @@ export function useWorkspace() {
             const nextExpiry = addDaysToIso(baseDate, req.daysToAdd);
             const approvedAtIso = (remote.dateApproved || new Date().toISOString()).slice(0, 40);
 
+            const cleanKey = (req.deviceKey || '')
+              .trim()
+              .toUpperCase()
+              .replace(/[^A-Z0-9-]/g, '')
+              .slice(0, SCHEMA_LIMITS.DEVICE_KEY_MAX);
+            const canAutoCreate =
+              !matchedDevice && Boolean(req.isNewDevice) && cleanKey.length >= 4;
+            const newDeviceId = canAutoCreate ? `dev_pix_${req.mpPaymentId}`.slice(0, 120) : '';
+            const resolvedClientName = (
+              matchedDevice?.clientName ||
+              req.clientName?.trim() ||
+              `Cliente ${req.macAddress.slice(-5)}`
+            ).slice(0, SCHEMA_LIMITS.CLIENT_NAME_MAX);
+
+            const globalDns = (effectiveBranding.globalDnsUrl ?? '').trim().replace(/\/+$/, '');
+            const globalPlaylistUrl = buildGlobalM3uUrl(
+              globalDns,
+              effectiveBranding.globalListUser ?? '',
+              effectiveBranding.globalListPass ?? '',
+              effectiveBranding.globalOutput ?? 'm3u8',
+            );
+
             const batch = writeBatch(db);
             const historyId = `pix_self_${req.mpPaymentId}`.slice(0, 120);
             batch.set(doc(db, 'workspaces', uid, 'pixPayments', historyId), {
               ownerId: uid,
-              deviceId: matchedDevice?.id ?? req.id,
-              clientName: (matchedDevice?.clientName ?? req.macAddress).slice(
-                0,
-                SCHEMA_LIMITS.CLIENT_NAME_MAX,
-              ),
+              deviceId: matchedDevice?.id ?? (newDeviceId || req.id),
+              clientName: resolvedClientName,
               macAddress: req.macAddress,
               mpPaymentId: req.mpPaymentId,
               planTitle: req.planTitle,
@@ -1665,7 +1762,7 @@ export function useWorkspace() {
               ticketUrl: req.ticketUrl,
               status: 'approved',
               renewedApplied: true,
-              previousExpiresAt: currentExpiry,
+              previousExpiresAt: matchedDevice ? currentExpiry : '',
               newExpiresAt: nextExpiry,
               expiresAtIso: req.expiresAtIso,
               approvedAtIso,
@@ -1686,6 +1783,35 @@ export function useWorkspace() {
                   effectiveBranding,
                   matchedDevice.serverDnsSnapshot,
                   matchedDevice.playlistUrl,
+                  'active',
+                  nextExpiry,
+                ),
+              );
+            } else if (canAutoCreate) {
+              batch.set(doc(db, 'workspaces', uid, 'devices', newDeviceId), {
+                ownerId: uid,
+                macAddress: req.macAddress,
+                clientName: resolvedClientName,
+                deviceKey: cleanKey,
+                serverId: '',
+                serverDnsSnapshot: globalDns,
+                playlistUrl: globalPlaylistUrl,
+                status: 'active',
+                expiresAt: nextExpiry,
+                notes: `Liberado via PIX 1º acesso (#${req.mpPaymentId})`.slice(
+                  0,
+                  SCHEMA_LIMITS.NOTES_MAX,
+                ),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              batch.set(
+                doc(db, 'deviceConfigs', req.id),
+                buildDeviceConfigPayload(
+                  uid,
+                  effectiveBranding,
+                  globalDns,
+                  globalPlaylistUrl,
                   'active',
                   nextExpiry,
                 ),
@@ -1717,7 +1843,7 @@ export function useWorkspace() {
     void processRequests();
     const timer = window.setInterval(() => {
       void processRequests();
-    }, 12000);
+    }, 8000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

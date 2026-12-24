@@ -44,6 +44,7 @@ const RECEIPT_SIGNING_SECRET =
 
 // In-memory server vault mapping admin UID -> Mercado Pago Access Token (never persisted to disk or sent to clients)
 const ownerTokenVault = new Map<string, { accessToken: string; updatedAtMs: number }>();
+let defaultOfferOwnerId = (process.env.PIX_OWNER_ID || '').trim();
 const clientPixRateLimit = new Map<string, number[]>();
 const ALLOWED_CLIENT_MONTHS = new Set([1, 2, 3, 6, 12]);
 
@@ -51,6 +52,10 @@ function setVaultToken(ownerId: string, token: string, enabled: boolean): void {
   if (!ownerId) return;
   if (!enabled || !token) {
     ownerTokenVault.delete(ownerId);
+    if (defaultOfferOwnerId === ownerId && !(process.env.PIX_OWNER_ID || '').trim()) {
+      const next = ownerTokenVault.keys().next().value;
+      defaultOfferOwnerId = next || '';
+    }
     return;
   }
   if (ownerTokenVault.size >= 500 && !ownerTokenVault.has(ownerId)) {
@@ -58,12 +63,56 @@ function setVaultToken(ownerId: string, token: string, enabled: boolean): void {
     if (oldest) ownerTokenVault.delete(oldest);
   }
   ownerTokenVault.set(ownerId, { accessToken: token, updatedAtMs: Date.now() });
+  defaultOfferOwnerId = ownerId;
+}
+
+function resolveDefaultOfferOwnerId(requestedOwnerId?: string): string {
+  const cleanReq = (requestedOwnerId || '').trim();
+  if (cleanReq && /^[a-zA-Z0-9_\-]{1,128}$/.test(cleanReq)) {
+    return cleanReq;
+  }
+  if (defaultOfferOwnerId) return defaultOfferOwnerId;
+  const envOwner = (process.env.PIX_OWNER_ID || '').trim();
+  if (envOwner && /^[a-zA-Z0-9_\-]{1,128}$/.test(envOwner)) return envOwner;
+  return ownerTokenVault.keys().next().value || '';
 }
 
 function resolveServerTokenForOwner(ownerId: string): string {
   const cached = ownerTokenVault.get(ownerId)?.accessToken;
   if (cached) return cached;
   return sanitizeAccessToken('');
+}
+
+function formatMpExpirationIso(minutesFromNow: number): string {
+  const target = new Date(Date.now() + minutesFromNow * 60 * 1000);
+  return target.toISOString().replace(/\.\d{3}Z$/, '.000+00:00');
+}
+
+function buildMpPayerPayload(input: {
+  email: string;
+  payerName?: unknown;
+  payerCpf?: unknown;
+}): Record<string, unknown> {
+  const payer: Record<string, unknown> = { email: input.email };
+  if (typeof input.payerName === 'string') {
+    const cleanedName = input.payerName.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (cleanedName) {
+      const parts = cleanedName.split(' ');
+      payer.first_name = parts[0].slice(0, 40);
+      if (parts.length > 1) {
+        payer.last_name = parts.slice(1).join(' ').slice(0, 40);
+      }
+    }
+  }
+  if (typeof input.payerCpf === 'string') {
+    const digits = input.payerCpf.replace(/\D/g, '');
+    if (digits.length === 11) {
+      payer.identification = { type: 'CPF', number: digits };
+    } else if (digits.length === 14) {
+      payer.identification = { type: 'CNPJ', number: digits };
+    }
+  }
+  return payer;
 }
 
 function checkClientPixRateLimit(lookupHash: string): boolean {
@@ -145,11 +194,64 @@ async function fetchPublicDeviceConfig(lookupHash: string): Promise<FirestoreDev
   };
 }
 
+interface FirestorePublicPixOfferView {
+  ownerId: string;
+  appName: string;
+  accentColor: string;
+  supportContact: string;
+  pixEnabled: boolean;
+  pixPlanTitle: string;
+  pixMonthlyPriceCents: number;
+  pixMonthlyDays: number;
+  pixApiBaseUrl: string;
+}
+
+async function fetchPublicPixOffer(ownerId: string): Promise<FirestorePublicPixOfferView | null> {
+  if (!ownerId || !FIREBASE_CONFIG.projectId || !FIREBASE_CONFIG.apiKey) return null;
+  if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(ownerId)) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_CONFIG.projectId,
+  )}/databases/${encodeURIComponent(
+    FIREBASE_CONFIG.firestoreDatabaseId,
+  )}/documents/publicPixOffers/${encodeURIComponent(ownerId)}?key=${encodeURIComponent(
+    FIREBASE_CONFIG.apiKey,
+  )}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!resp.ok) return null;
+  const json = (await resp.json().catch(() => null)) as {
+    fields?: Record<string, { stringValue?: string; booleanValue?: boolean; integerValue?: string | number }>;
+  } | null;
+  const f = json?.fields;
+  if (!f) return null;
+  const str = (k: string, fb = '') => (typeof f[k]?.stringValue === 'string' ? f[k].stringValue! : fb);
+  const bool = (k: string) => f[k]?.booleanValue === true;
+  const num = (k: string, fb: number) => {
+    const raw = f[k]?.integerValue;
+    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.trunc(raw);
+    if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return parseInt(raw.trim(), 10);
+    return fb;
+  };
+  return {
+    ownerId: str('ownerId', ownerId),
+    appName: str('appName', 'VeloPlayer'),
+    accentColor: str('accentColor', 'amber'),
+    supportContact: str('supportContact'),
+    pixEnabled: bool('pixEnabled'),
+    pixPlanTitle: str('pixPlanTitle', 'Pacote Mensal'),
+    pixMonthlyPriceCents: num('pixMonthlyPriceCents', 3000),
+    pixMonthlyDays: num('pixMonthlyDays', 30),
+    pixApiBaseUrl: str('pixApiBaseUrl'),
+  };
+}
+
 async function writePendingClientPixRequestToFirestore(
   lookupHash: string,
   record: {
     ownerId: string;
     macAddress: string;
+    deviceKey?: string;
+    clientName?: string;
+    isNewDevice?: boolean;
     mpPaymentId: string;
     planTitle: string;
     amountCents: number;
@@ -167,6 +269,32 @@ async function writePendingClientPixRequestToFirestore(
   const endpoint = `https://firestore.googleapis.com/v1/${dbPath}/documents:commit?key=${encodeURIComponent(
     FIREBASE_CONFIG.apiKey,
   )}`;
+  const fields: Record<string, unknown> = {
+    ownerId: { stringValue: record.ownerId },
+    macAddress: { stringValue: record.macAddress },
+    mpPaymentId: { stringValue: record.mpPaymentId },
+    planTitle: { stringValue: record.planTitle.slice(0, 80) },
+    amountCents: { integerValue: String(record.amountCents) },
+    daysToAdd: { integerValue: String(record.daysToAdd) },
+    payerEmail: { stringValue: record.payerEmail.slice(0, 160) },
+    qrCode: { stringValue: record.qrCode.slice(0, 2000) },
+    qrCodeBase64: { stringValue: record.qrCodeBase64.slice(0, 30000) },
+    ticketUrl: { stringValue: record.ticketUrl.slice(0, 500) },
+    status: { stringValue: 'pending' },
+    expiresAtIso: { stringValue: record.expiresAtIso.slice(0, 40) },
+    approvedAtIso: { stringValue: '' },
+    processedByAdmin: { booleanValue: false },
+  };
+  if (record.deviceKey) {
+    fields.deviceKey = { stringValue: record.deviceKey.slice(0, 20) };
+  }
+  if (record.clientName) {
+    fields.clientName = { stringValue: record.clientName.slice(0, 80) };
+  }
+  if (record.isNewDevice === true) {
+    fields.isNewDevice = { booleanValue: true };
+  }
+
   await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -175,22 +303,7 @@ async function writePendingClientPixRequestToFirestore(
         {
           update: {
             name: docName,
-            fields: {
-              ownerId: { stringValue: record.ownerId },
-              macAddress: { stringValue: record.macAddress },
-              mpPaymentId: { stringValue: record.mpPaymentId },
-              planTitle: { stringValue: record.planTitle.slice(0, 80) },
-              amountCents: { integerValue: String(record.amountCents) },
-              daysToAdd: { integerValue: String(record.daysToAdd) },
-              payerEmail: { stringValue: record.payerEmail.slice(0, 160) },
-              qrCode: { stringValue: record.qrCode.slice(0, 2000) },
-              qrCodeBase64: { stringValue: record.qrCodeBase64.slice(0, 30000) },
-              ticketUrl: { stringValue: record.ticketUrl.slice(0, 500) },
-              status: { stringValue: 'pending' },
-              expiresAtIso: { stringValue: record.expiresAtIso.slice(0, 40) },
-              approvedAtIso: { stringValue: '' },
-              processedByAdmin: { booleanValue: false },
-            },
+            fields,
           },
           updateTransforms: [
             { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
@@ -359,18 +472,47 @@ function isValidWebhookNotificationUrl(value: string): boolean {
 }
 
 function mapMpErrorMessage(status: number, body: unknown): string {
+  let rawMessage = '';
+  let causeCode = '';
+  let causeDesc = '';
   if (body && typeof body === 'object') {
     const obj = body as {
       message?: unknown;
+      error?: unknown;
       cause?: Array<{ description?: unknown; code?: unknown }>;
     };
     const firstCause = Array.isArray(obj.cause) && obj.cause[0] ? obj.cause[0] : null;
-    if (firstCause && typeof firstCause.description === 'string' && firstCause.description.trim()) {
-      return firstCause.description.trim();
+    if (firstCause) {
+      if (firstCause.code != null) causeCode = String(firstCause.code).trim();
+      if (typeof firstCause.description === 'string') causeDesc = firstCause.description.trim();
     }
-    if (typeof obj.message === 'string' && obj.message.trim()) {
-      return obj.message.trim();
-    }
+    if (typeof obj.message === 'string') rawMessage = obj.message.trim();
+    else if (typeof obj.error === 'string') rawMessage = obj.error.trim();
+  }
+
+  const combined = `${causeCode} ${causeDesc} ${rawMessage}`.toLowerCase();
+  // Safe server-side diagnostic log (never logs access token or payer CPF)
+  console.warn(`[mercadopago] HTTP ${status} code=${causeCode || 'none'} msg=${causeDesc || rawMessage || 'empty'}`);
+
+  if (combined.includes('financial identity')) {
+    return (
+      'O Mercado Pago recusou a criação do PIX ("Financial Identity Use Case"). ' +
+      'Verifique: (1) se a conta deste Access Token tem uma Chave PIX cadastrada e identidade validada no app do Mercado Pago; ' +
+      '(2) use um e-mail do pagador diferente do e-mail da sua própria conta Mercado Pago; ' +
+      '(3) preencha opcionalmente Nome e CPF/CNPJ do pagador e confirme se o token é de Produção (APP_USR-...).'
+    );
+  }
+  if (causeCode === '13253' || combined.includes('without key enabled')) {
+    return 'Sua conta Mercado Pago ainda não possui uma Chave PIX cadastrada para gerar QR Code. Cadastre uma chave PIX no app do Mercado Pago e tente novamente.';
+  }
+  if (combined.includes('collector') && combined.includes('payer')) {
+    return 'O e-mail do pagador não pode ser igual ao e-mail da conta vendedora no Mercado Pago. Informe outro e-mail.';
+  }
+  if (causeDesc) {
+    return causeCode ? `${causeDesc} (código ${causeCode})` : causeDesc;
+  }
+  if (rawMessage) {
+    return causeCode ? `${rawMessage} (código ${causeCode})` : rawMessage;
   }
   if (status === 401 || status === 403) {
     return 'Access Token do Mercado Pago inválido ou sem permissão para PIX.';
@@ -447,7 +589,7 @@ function applyClientPixCors(req: Request, res: Response): void {
     const isSameHost = typeof host === 'string' && parsed.host === host;
     if (isNativeAppOrigin || isSameHost) {
       res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
       res.setHeader('Vary', 'Origin');
     }
@@ -497,12 +639,42 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, active: ownerTokenVault.has(ownerId) });
   });
 
-  // Self-service PIX creation initiated by customer device (proof = MAC + Device Key matching Firestore deviceConfigs)
+  // Public non-secret PIX offer for first-access (unlinked) devices
+  app.get('/api/client/pix/offer', async (req, res) => {
+    const requestedOwner = typeof req.query.owner === 'string' ? req.query.owner.trim() : '';
+    const ownerId = resolveDefaultOfferOwnerId(requestedOwner);
+    if (!ownerId) {
+      res.json({ enabled: false, ready: false });
+      return;
+    }
+    const offer = await fetchPublicPixOffer(ownerId);
+    if (!offer || !offer.pixEnabled) {
+      res.json({ enabled: false, ready: false });
+      return;
+    }
+    const hasToken = Boolean(resolveServerTokenForOwner(offer.ownerId));
+    res.json({
+      enabled: true,
+      ready: hasToken,
+      ownerId: offer.ownerId,
+      appName: offer.appName,
+      accentColor: offer.accentColor,
+      supportContact: offer.supportContact,
+      planTitle: offer.pixPlanTitle,
+      monthlyPriceCents: offer.pixMonthlyPriceCents,
+      monthlyDays: offer.pixMonthlyDays,
+    });
+  });
+
+  // Self-service PIX creation initiated by customer device (existing renewal OR first-access auto-enrollment)
   app.post('/api/client/pix/create', async (req, res) => {
     const rawMac = typeof req.body?.macAddress === 'string' ? req.body.macAddress.trim().toUpperCase() : '';
-    const rawKey = typeof req.body?.deviceKey === 'string' ? req.body.deviceKey.trim().toUpperCase() : '';
+    const rawKey = typeof req.body?.deviceKey === 'string' ? req.body.deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '') : '';
     const months = Number(req.body?.months ?? 1);
     const rawEmail = typeof req.body?.payerEmail === 'string' ? req.body.payerEmail.trim() : '';
+    const rawClientName = typeof req.body?.clientName === 'string' ? req.body.clientName.trim().slice(0, 80) : '';
+    const rawOwnerId = typeof req.body?.ownerId === 'string' ? req.body.ownerId.trim() : '';
+    const rawPayerCpf = req.body?.payerCpf;
 
     if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(rawMac) || rawKey.length < 4 || rawKey.length > 20) {
       res.status(400).json({ error: 'Identificação do dispositivo inválida.' });
@@ -519,21 +691,47 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    let isNewDevice = false;
+    let ownerId = '';
+    let appName = 'VeloPlayer';
+    let basePlanTitle = 'Pacote Mensal';
+    let basePriceCents = 3000;
+    let baseDays = 30;
+
     const deviceConfig = await fetchPublicDeviceConfig(lookupHash);
-    if (!deviceConfig || !deviceConfig.ownerId) {
-      res.status(404).json({ error: 'Dispositivo não cadastrado no painel do administrador.' });
-      return;
-    }
-    if (deviceConfig.status === 'suspended') {
-      res.status(403).json({ error: 'Dispositivo suspenso. Fale com o suporte para desbloqueio.' });
-      return;
-    }
-    if (!deviceConfig.pixEnabled) {
-      res.status(403).json({ error: 'Renovação automática por PIX não está habilitada para este app.' });
-      return;
+    if (deviceConfig && deviceConfig.ownerId) {
+      if (deviceConfig.status === 'suspended') {
+        res.status(403).json({ error: 'Dispositivo suspenso. Fale com o suporte para desbloqueio.' });
+        return;
+      }
+      if (!deviceConfig.pixEnabled) {
+        res.status(403).json({ error: 'Renovação automática por PIX não está habilitada para este app.' });
+        return;
+      }
+      ownerId = deviceConfig.ownerId;
+      appName = deviceConfig.appName;
+      basePlanTitle = deviceConfig.pixPlanTitle || 'Pacote Mensal';
+      basePriceCents = deviceConfig.pixMonthlyPriceCents;
+      baseDays = deviceConfig.pixMonthlyDays;
+    } else {
+      // First-access self-enrollment via public non-secret offer
+      const fallbackOwner = resolveDefaultOfferOwnerId(rawOwnerId);
+      const offer = fallbackOwner ? await fetchPublicPixOffer(fallbackOwner) : null;
+      if (!offer || !offer.pixEnabled) {
+        res.status(404).json({
+          error: 'Ativação automática por PIX não está habilitada neste servidor. Fale com o suporte.',
+        });
+        return;
+      }
+      isNewDevice = true;
+      ownerId = offer.ownerId;
+      appName = offer.appName;
+      basePlanTitle = offer.pixPlanTitle || 'Pacote Mensal';
+      basePriceCents = offer.pixMonthlyPriceCents;
+      baseDays = offer.pixMonthlyDays;
     }
 
-    const accessToken = resolveServerTokenForOwner(deviceConfig.ownerId);
+    const accessToken = resolveServerTokenForOwner(ownerId);
     if (!accessToken) {
       res.status(503).json({
         error: 'Pagamento PIX temporariamente indisponível. Peça ao administrador para abrir o painel web ou ativar o token no servidor.',
@@ -541,25 +739,31 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const amountCents = Math.max(100, Math.min(10000000, deviceConfig.pixMonthlyPriceCents * months));
-    const daysToAdd = Math.max(1, Math.min(3650, deviceConfig.pixMonthlyDays * months));
-    const planTitle =
-      months === 1 ? deviceConfig.pixPlanTitle || 'Pacote Mensal' : `Pacote ${months} meses`;
+    const amountCents = Math.max(100, Math.min(10000000, basePriceCents * months));
+    const daysToAdd = Math.max(1, Math.min(3650, baseDays * months));
+    const planTitle = months === 1 ? basePlanTitle : `Pacote ${months} meses`;
     const payerEmail = isValidEmail(rawEmail)
       ? rawEmail
       : `cliente.${lookupHash.slice(0, 10)}@veloplayer.app`;
 
     const idempotencyKey = `self_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
-    const dateOfExpiration = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const dateOfExpiration = formatMpExpirationIso(30);
     const appBaseUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
     const defaultWebhook = appBaseUrl ? `${appBaseUrl}/api/mercadopago/webhook` : '';
+    const externalReference = isNewDevice
+      ? `self:${lookupHash}:new:${idempotencyKey}`
+      : `self:${lookupHash}:${idempotencyKey}`;
 
     const payload: Record<string, unknown> = {
       transaction_amount: Math.round(amountCents) / 100,
-      description: `${deviceConfig.appName} - ${planTitle} (${rawMac})`.slice(0, 120),
+      description: `${appName} - ${planTitle} (${rawMac})`.slice(0, 120),
       payment_method_id: 'pix',
-      payer: { email: payerEmail },
-      external_reference: `self:${lookupHash}:${idempotencyKey}`,
+      payer: buildMpPayerPayload({
+        email: payerEmail,
+        payerName: rawClientName,
+        payerCpf: rawPayerCpf,
+      }),
+      external_reference: externalReference,
       date_of_expiration: dateOfExpiration,
     };
     if (isValidWebhookNotificationUrl(defaultWebhook)) {
@@ -600,8 +804,11 @@ async function startServer(): Promise<void> {
         typeof data.date_of_expiration === 'string' ? data.date_of_expiration : dateOfExpiration;
 
       await writePendingClientPixRequestToFirestore(lookupHash, {
-        ownerId: deviceConfig.ownerId,
+        ownerId,
         macAddress: rawMac,
+        deviceKey: rawKey,
+        clientName: rawClientName || undefined,
+        isNewDevice,
         mpPaymentId,
         planTitle,
         amountCents,
@@ -623,16 +830,18 @@ async function startServer(): Promise<void> {
         ticketUrl,
         expiresAtIso,
         status: typeof data.status === 'string' ? data.status : 'pending',
+        isNewDevice,
       });
     } catch {
       res.status(502).json({ error: 'Falha ao gerar o QR Code no Mercado Pago. Tente novamente.' });
     }
   });
 
-  // Self-service PIX status check verified directly against Mercado Pago API
+  // Self-service PIX status check verified directly against Mercado Pago API (supports renewals & first access)
   app.post('/api/client/pix/status', async (req, res) => {
     const rawMac = typeof req.body?.macAddress === 'string' ? req.body.macAddress.trim().toUpperCase() : '';
-    const rawKey = typeof req.body?.deviceKey === 'string' ? req.body.deviceKey.trim().toUpperCase() : '';
+    const rawKey = typeof req.body?.deviceKey === 'string' ? req.body.deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '') : '';
+    const rawOwnerId = typeof req.body?.ownerId === 'string' ? req.body.ownerId.trim() : '';
     const mpPaymentId = String(req.body?.mpPaymentId ?? '').trim();
 
     if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(rawMac) || rawKey.length < 4 || rawKey.length > 20) {
@@ -646,16 +855,36 @@ async function startServer(): Promise<void> {
 
     const lookupHash = computeLookupHashServer(rawMac, rawKey);
     const deviceConfig = await fetchPublicDeviceConfig(lookupHash);
-    if (!deviceConfig || !deviceConfig.ownerId) {
-      res.status(404).json({ error: 'Dispositivo não encontrado.' });
-      return;
-    }
-    if (deviceConfig.status === 'suspended') {
-      res.status(403).json({ error: 'Dispositivo suspenso.' });
-      return;
+
+    let ownerId = '';
+    let basePriceCents = 3000;
+    let baseDays = 30;
+    let currentExpiresAt = '';
+    let isNewDevice = false;
+
+    if (deviceConfig && deviceConfig.ownerId) {
+      if (deviceConfig.status === 'suspended') {
+        res.status(403).json({ error: 'Dispositivo suspenso.' });
+        return;
+      }
+      ownerId = deviceConfig.ownerId;
+      basePriceCents = deviceConfig.pixMonthlyPriceCents;
+      baseDays = deviceConfig.pixMonthlyDays;
+      currentExpiresAt = deviceConfig.expiresAt;
+    } else {
+      const fallbackOwner = resolveDefaultOfferOwnerId(rawOwnerId);
+      const offer = fallbackOwner ? await fetchPublicPixOffer(fallbackOwner) : null;
+      if (!offer || !offer.ownerId) {
+        res.status(404).json({ error: 'Dispositivo ou plano não encontrado.' });
+        return;
+      }
+      isNewDevice = true;
+      ownerId = offer.ownerId;
+      basePriceCents = offer.pixMonthlyPriceCents;
+      baseDays = offer.pixMonthlyDays;
     }
 
-    const accessToken = resolveServerTokenForOwner(deviceConfig.ownerId);
+    const accessToken = resolveServerTokenForOwner(ownerId);
     if (!accessToken) {
       res.status(503).json({ error: 'Servidor aguardando conexão do painel para confirmar o PIX.' });
       return;
@@ -692,12 +921,12 @@ async function startServer(): Promise<void> {
           : 0;
       const inferredMonths = Math.max(
         1,
-        Math.round(paidAmountCents / Math.max(100, deviceConfig.pixMonthlyPriceCents)),
+        Math.round(paidAmountCents / Math.max(100, basePriceCents)),
       );
-      const daysToAdd = Math.max(1, Math.min(3650, deviceConfig.pixMonthlyDays * inferredMonths));
+      const daysToAdd = Math.max(1, Math.min(3650, baseDays * inferredMonths));
 
       if (status === 'approved') {
-        const newExpiresAt = addDaysToIsoUtc(deviceConfig.expiresAt, daysToAdd);
+        const newExpiresAt = addDaysToIsoUtc(currentExpiresAt, daysToAdd);
         res.json({
           mpPaymentId,
           status: 'approved',
@@ -705,6 +934,7 @@ async function startServer(): Promise<void> {
           daysToAdd,
           newExpiresAt,
           receiptSig: signClientReceipt(lookupHash, mpPaymentId, newExpiresAt),
+          isNewDevice: isNewDevice || extRef.startsWith(`self:${lookupHash}:new:`),
         });
         return;
       }
@@ -716,6 +946,7 @@ async function startServer(): Promise<void> {
         daysToAdd: 0,
         newExpiresAt: '',
         receiptSig: '',
+        isNewDevice,
       });
     } catch {
       res.status(502).json({ error: 'Falha ao consultar o Mercado Pago.' });
@@ -769,6 +1000,9 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Configure o Access Token do Mercado Pago antes de gerar o PIX.' });
       return;
     }
+    if (req.firebaseUser?.uid) {
+      setVaultToken(req.firebaseUser.uid, accessToken, true);
+    }
 
     const rawAmount = Number(req.body?.amount);
     if (!Number.isFinite(rawAmount) || rawAmount < 1 || rawAmount > 100000) {
@@ -818,15 +1052,17 @@ async function startServer(): Promise<void> {
       typeof req.body?.expiresInMinutes === 'number' && Number.isFinite(req.body.expiresInMinutes)
         ? Math.max(10, Math.min(1440, Math.trunc(req.body.expiresInMinutes)))
         : 30;
-    const dateOfExpiration = new Date(Date.now() + expiresInMinutes * 60 * 1000).toISOString();
+    const dateOfExpiration = formatMpExpirationIso(expiresInMinutes);
 
     const payload: Record<string, unknown> = {
       transaction_amount: transactionAmount,
       description,
       payment_method_id: 'pix',
-      payer: {
+      payer: buildMpPayerPayload({
         email: payerEmail,
-      },
+        payerName: req.body?.payerName,
+        payerCpf: req.body?.payerCpf,
+      }),
       date_of_expiration: dateOfExpiration,
     };
     if (externalReference) payload.external_reference = externalReference;
