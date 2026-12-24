@@ -21,6 +21,8 @@ import {
   cancelMercadoPagoPayment,
   createMercadoPagoPix,
   fetchMercadoPagoPaymentStatus,
+  getEffectiveAdminApiBase,
+  normalizePublicApiBase,
   syncMercadoPagoVaultToken,
 } from '../lib/mercadoPago';
 import {
@@ -515,10 +517,9 @@ export function useWorkspace() {
     ...DEFAULT_MERCADOPAGO_CONFIG,
   };
 
-  const defaultPixApiBase =
-    typeof window !== 'undefined' && window.location.origin.startsWith('https://')
-      ? window.location.origin
-      : '';
+  const defaultPixApiBase = normalizePublicApiBase(
+    getEffectiveAdminApiBase() || (typeof window !== 'undefined' ? window.location.origin : ''),
+  ).slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX);
 
   // Keep public non-secret offer synced once both branding and Mercado Pago config are loaded
   const publicOfferSyncedRef = useRef<string>('');
@@ -564,10 +565,9 @@ export function useWorkspace() {
     pixPlanTitle: effectiveMercadoPago.planTitle || 'Pacote Mensal',
     pixMonthlyPriceCents: effectiveMercadoPago.monthlyPriceCents || 3000,
     pixMonthlyDays: effectiveMercadoPago.monthlyDays || 30,
-    pixApiBaseUrl: (branding?.pixApiBaseUrl || defaultPixApiBase || '').slice(
-      0,
-      SCHEMA_LIMITS.PIX_API_URL_MAX,
-    ),
+    pixApiBaseUrl: normalizePublicApiBase(
+      getEffectiveAdminApiBase() || branding?.pixApiBaseUrl || defaultPixApiBase || '',
+    ).slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX),
   };
 
   const refreshPresence = useCallback(async () => {
@@ -1373,10 +1373,11 @@ export function useWorkspace() {
           });
         }
 
-        const nextPixApiBase =
-          typeof window !== 'undefined' && window.location.origin.startsWith('https://')
-            ? window.location.origin.slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX)
-            : (effectiveBranding.pixApiBaseUrl ?? '');
+        const nextPixApiBase = normalizePublicApiBase(
+          getEffectiveAdminApiBase() ||
+            (typeof window !== 'undefined' ? window.location.origin : '') ||
+            (effectiveBranding.pixApiBaseUrl ?? ''),
+        ).slice(0, SCHEMA_LIMITS.PIX_API_URL_MAX);
         const mergedBrandingWithPix: WorkspaceBranding = {
           ...effectiveBranding,
           pixEnabled: Boolean(payload.enabled && payload.accessToken),

@@ -31,6 +31,7 @@ jobs:
       - name: Build player-only web bundle for APK
         env:
           VITE_APP_MODE: "player"
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || 'https://ais-pre-2w5is5refvtltq3tou34ae-862320711934.us-east1.run.app' }}
         run: npm run build:player
 
       - name: Setup Java 21
@@ -364,6 +365,7 @@ jobs:
       - name: Build admin-only web bundle for APK
         env:
           VITE_APP_MODE: "admin"
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || 'https://ais-pre-2w5is5refvtltq3tou34ae-862320711934.us-east1.run.app' }}
         run: npm run build:admin
 
       - name: Setup Java 21

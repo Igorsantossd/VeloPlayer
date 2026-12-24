@@ -27,8 +27,13 @@ import {
 import type { GeneratePixDraft, MercadoPagoConfigDraft } from '../hooks/useWorkspace';
 import {
   buildPixQrDataUrl,
+  DEFAULT_NATIVE_API_BASE,
   formatCurrencyBrl,
+  getEffectiveAdminApiBase,
+  getSavedApiBaseOverride,
+  normalizePublicApiBase,
   parseBrlToCents,
+  saveApiBaseOverride,
   testMercadoPagoToken,
 } from '../lib/mercadoPago';
 import { formatIsoPtBr, sanitizeQuotaMessage } from '../lib/validators';
@@ -110,6 +115,7 @@ export function PixPaymentsView({
   const [priceInput, setPriceInput] = useState(formatBrlInput(mercadoPagoConfig.monthlyPriceCents));
   const [monthlyDays, setMonthlyDays] = useState(String(mercadoPagoConfig.monthlyDays || 30));
   const [payerEmail, setPayerEmail] = useState(mercadoPagoConfig.payerEmail || '');
+  const [serverUrlInput, setServerUrlInput] = useState(() => getSavedApiBaseOverride());
   const [showToken, setShowToken] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [testingToken, setTestingToken] = useState(false);
@@ -179,9 +185,13 @@ export function PixPaymentsView({
   }, [activePayment]);
 
   const webhookUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '/api/mercadopago/webhook';
-    return `${window.location.origin}/api/mercadopago/webhook`;
-  }, []);
+    const rawOrigin =
+      serverUrlInput.trim() ||
+      getEffectiveAdminApiBase() ||
+      (typeof window !== 'undefined' ? window.location.origin : '');
+    const publicOrigin = normalizePublicApiBase(rawOrigin);
+    return `${publicOrigin}/api/mercadopago/webhook`;
+  }, [serverUrlInput]);
 
   const hasToken = Boolean(mercadoPagoConfig.accessToken.trim());
 
@@ -239,6 +249,12 @@ export function PixPaymentsView({
       setConfigError('Cole o Access Token do Mercado Pago antes de testar.');
       return;
     }
+    const urlResult = saveApiBaseOverride(serverUrlInput);
+    if (!urlResult.ok) {
+      setConfigError(urlResult.error || 'Endereço do servidor inválido.');
+      return;
+    }
+    setServerUrlInput(urlResult.value);
     setTestingToken(true);
     try {
       const info = await testMercadoPagoToken(candidate);
@@ -258,6 +274,13 @@ export function PixPaymentsView({
     setConfigSuccess('');
     const cents = parseBrlToCents(priceInput);
     const days = /^\d+$/.test(monthlyDays.trim()) ? parseInt(monthlyDays.trim(), 10) : 0;
+
+    const urlResult = saveApiBaseOverride(serverUrlInput);
+    if (!urlResult.ok) {
+      setConfigError(urlResult.error || 'Endereço do servidor inválido.');
+      return;
+    }
+    setServerUrlInput(urlResult.value);
 
     setSavingConfig(true);
     try {
@@ -659,6 +682,29 @@ export function PixPaymentsView({
                   />
                 </div>
               </div>
+            </div>
+
+            <div className="border-t border-[#232A3B] pt-4 space-y-2">
+              <label
+                htmlFor="mp-api-base-url"
+                className="block text-xs font-medium text-slate-300"
+              >
+                Endereço do servidor PIX (opcional — usado no APK)
+              </label>
+              <input
+                id="mp-api-base-url"
+                type="url"
+                inputMode="url"
+                maxLength={SCHEMA_LIMITS.PIX_API_URL_MAX}
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder={DEFAULT_NATIVE_API_BASE}
+                className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2.5 text-xs font-mono text-white placeholder:text-slate-600 focus:outline-none"
+              />
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Deixe em branco para usar automaticamente o servidor padrão. Preencha apenas se
+                hospedar o backend em outro domínio HTTPS.
+              </p>
             </div>
 
             {configError && (

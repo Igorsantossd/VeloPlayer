@@ -1,9 +1,103 @@
 import { auth } from './firebase';
 
-const API_BASE = String(import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
+export const DEFAULT_NATIVE_API_BASE =
+  'https://ais-pre-2w5is5refvtltq3tou34ae-862320711934.us-east1.run.app';
+const API_BASE_OVERRIDE_KEY = 'vp_api_base_url_v1';
+const ENV_API_BASE = String(import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
+
+export function isNativeCapacitorOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const origin = window.location.origin.toLowerCase();
+  return (
+    origin === 'capacitor://localhost' ||
+    origin === 'https://localhost' ||
+    origin === 'http://localhost'
+  );
+}
+
+export function isPrivatePreviewHost(url: string): boolean {
+  try {
+    return new URL(url).hostname.toLowerCase().startsWith('ais-dev-');
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeApiBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.length > 300 || /\s/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return '';
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+export function normalizePublicApiBase(raw: string): string {
+  const clean = sanitizeApiBaseUrl(raw);
+  if (!clean || isPrivatePreviewHost(clean)) return DEFAULT_NATIVE_API_BASE;
+  return clean;
+}
+
+export function getSavedApiBaseOverride(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return sanitizeApiBaseUrl(window.localStorage.getItem(API_BASE_OVERRIDE_KEY) ?? '');
+  } catch {
+    return '';
+  }
+}
+
+export function saveApiBaseOverride(raw: string): { ok: boolean; value: string; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(API_BASE_OVERRIDE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return { ok: true, value: '' };
+  }
+  const clean = sanitizeApiBaseUrl(trimmed);
+  if (!clean) {
+    return {
+      ok: false,
+      value: '',
+      error: 'Informe uma URL HTTPS válida (ex: https://seu-servidor.com), sem espaços ou caminho.',
+    };
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(API_BASE_OVERRIDE_KEY, clean);
+    } catch {
+      return {
+        ok: false,
+        value: '',
+        error: 'Não foi possível salvar o endereço do servidor neste dispositivo.',
+      };
+    }
+  }
+  return { ok: true, value: clean };
+}
+
+export function getEffectiveAdminApiBase(): string {
+  const override = getSavedApiBaseOverride();
+  if (override) return override;
+  const envClean = sanitizeApiBaseUrl(ENV_API_BASE);
+  if (envClean) return envClean;
+  return isNativeCapacitorOrigin() ? DEFAULT_NATIVE_API_BASE : '';
+}
 
 function apiUrl(path: string): string {
-  return API_BASE ? `${API_BASE}${path}` : path;
+  const base = getEffectiveAdminApiBase();
+  return base ? `${base}${path}` : path;
 }
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -167,7 +261,13 @@ export interface ClientSelfPixStatusResponse {
 }
 
 function resolveClientApiUrl(configuredBase: string, path: string): string {
-  const cleanBase = (configuredBase || API_BASE || '').trim().replace(/\/+$/, '');
+  const cleanConfigured = sanitizeApiBaseUrl(configuredBase);
+  const publicConfigured =
+    cleanConfigured && !isPrivatePreviewHost(cleanConfigured) ? cleanConfigured : '';
+  const cleanEnv = sanitizeApiBaseUrl(ENV_API_BASE);
+  const publicEnv = cleanEnv && !isPrivatePreviewHost(cleanEnv) ? cleanEnv : '';
+  const fallback = isNativeCapacitorOrigin() ? DEFAULT_NATIVE_API_BASE : '';
+  const cleanBase = publicConfigured || publicEnv || fallback;
   return cleanBase ? `${cleanBase}${path}` : path;
 }
 

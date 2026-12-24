@@ -560,42 +560,34 @@ function verifyWebhookHmac(req: Request, paymentId: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function makeOriginCorsHeaders(req: Request, res: Response): void {
-  const origin = req.headers.origin;
+function isAllowedApiOrigin(req: Request, origin: string): boolean {
+  if (!origin) return false;
+  if (
+    origin === 'capacitor://localhost' ||
+    origin === 'https://localhost' ||
+    origin === 'http://localhost'
+  ) {
+    return true;
+  }
   const host = req.headers['x-forwarded-host'] || req.headers.host;
-  if (typeof origin === 'string' && typeof host === 'string') {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost === host) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-      }
-    } catch {
-      // ignore invalid origin
-    }
+  if (typeof host !== 'string' || !host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
   }
 }
 
-function applyClientPixCors(req: Request, res: Response): void {
+function applyApiCors(req: Request, res: Response, allowAuthorization: boolean): void {
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
-  if (!origin) return;
-  try {
-    const parsed = new URL(origin);
-    const isNativeAppOrigin =
-      origin === 'capacitor://localhost' ||
-      origin === 'https://localhost' ||
-      origin === 'http://localhost';
-    const isSameHost = typeof host === 'string' && parsed.host === host;
-    if (isNativeAppOrigin || isSameHost) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-      res.setHeader('Vary', 'Origin');
-    }
-  } catch {
-    // ignore invalid origin
-  }
+  if (!origin || !isAllowedApiOrigin(req, origin)) return;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    allowAuthorization ? 'Content-Type, Authorization' : 'Content-Type',
+  );
+  res.setHeader('Vary', 'Origin');
 }
 
 async function startServer(): Promise<void> {
@@ -605,7 +597,7 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '64kb' }));
 
   app.use('/api/client/pix', (req, res, next) => {
-    applyClientPixCors(req, res);
+    applyApiCors(req, res, false);
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -616,9 +608,13 @@ async function startServer(): Promise<void> {
 
   app.use('/api', (req, res, next) => {
     if (!req.path.startsWith('/client/pix')) {
-      makeOriginCorsHeaders(req, res);
+      applyApiCors(req, res, true);
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
     }
-    res.setHeader('Cache-Control', 'no-store');
     next();
   });
 
