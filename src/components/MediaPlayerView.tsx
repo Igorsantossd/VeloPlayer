@@ -11,25 +11,32 @@ import {
   Film,
   Heart,
   Link2,
+  Lock,
   Maximize2,
   Pause,
   Play,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
   Tv,
   Upload,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import {
   ACCENT_PRESETS,
+  type BroadcastNoticeRecord,
   type LayoutTheme,
   type MediaSection,
   type PlaylistItem,
   type SavedPlaylist,
+  type ViewerProfileRecord,
+  type WatchProgressRecord,
   type WorkspaceBranding,
 } from '../types';
 import {
@@ -52,11 +59,43 @@ import {
   resolveEpgCandidateUrls,
   type EpgIndex,
 } from '../lib/epgParser';
-import { isNativeExoPlayerAvailable, playWithNativeExoPlayer } from '../lib/nativePlayer';
+import {
+  consumeLastNativePlaybackProgress,
+  isNativeExoPlayerAvailable,
+  playWithNativeExoPlayer,
+} from '../lib/nativePlayer';
 import { buildPresenceHeartbeatTarget } from '../lib/deviceSync';
+import {
+  buildFailoverStreamUrls,
+  buildNativeErrorLogTarget,
+  buildNativeProgressTarget,
+  computeItemHash,
+  createViewerProfile,
+  deleteViewerProfile,
+  fetchDeviceSettings,
+  fetchViewerProfiles,
+  fetchWatchProgress,
+  fetchWorkspaceBroadcasts,
+  hashParentalPin,
+  isAdultOrRestrictedItem,
+  recordPlaybackErrorLog,
+  removeWatchProgress,
+  requestSignedStreamUrl,
+  saveActiveProfileToSettings,
+  saveParentalPin,
+  saveWatchProgress,
+  type LocalDeviceSettings,
+} from '../lib/streamingEnterprise';
+import { computeDeviceLookupHash } from '../lib/deviceIdentity';
 import { formatIsoPtBr, isValidHttpUrl } from '../lib/validators';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
 import { BrandLogo } from './BrandLogo';
+import {
+  GlobalSearchModal,
+  ParentalPinModal,
+  ProfilesModal,
+  SupportQrModal,
+} from './PlayerEnterpriseModals';
 import christianBackdropAsset from '../assets/images/christian_theme_backdrop_1798121775713.jpg';
 
 interface MediaPlayerViewProps {
@@ -73,6 +112,7 @@ interface MediaPlayerViewProps {
   announcementsOpenTrigger?: number;
   sessionStartedAtMs?: number;
   onActiveChannelChange?: (title: string) => void;
+  onOpenSupportQr?: () => void;
 }
 
 const FAVORITES_STORAGE_KEY = 'veloplayer_fav_urls_v1';
@@ -217,6 +257,7 @@ export function MediaPlayerView({
   announcementsOpenTrigger = 0,
   sessionStartedAtMs,
   onActiveChannelChange,
+  onOpenSupportQr,
 }: MediaPlayerViewProps) {
   const accent = ACCENT_PRESETS[branding.accentColor] ?? ACCENT_PRESETS.amber;
   const layoutTheme: LayoutTheme = branding.layoutTheme ?? 'hub';
@@ -294,6 +335,51 @@ export function MediaPlayerView({
   const lastKioskLoadKeyRef = useRef<string | null>(null);
   const lastAttemptRef = useRef<{ url: string; label?: string } | null>(null);
 
+  // Enterprise streaming states
+  const [profiles, setProfiles] = useState<ViewerProfileRecord[]>([]);
+  const [deviceSettings, setDeviceSettings] = useState<LocalDeviceSettings>({
+    parentalPinHash: '',
+    parentalEnabled: false,
+    activeProfileId: '',
+    preferredAudioLang: '',
+    preferredSubtitleLang: '',
+  });
+  const [profilesModalOpen, setProfilesModalOpen] = useState(false);
+  const [pinModal, setPinModal] = useState<{
+    mode: 'verify' | 'setup';
+    title: string;
+    subtitle: string;
+    onUnlocked?: () => void;
+  } | null>(null);
+  const [adultUnlocked, setAdultUnlocked] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [localSupportQrOpen, setLocalSupportQrOpen] = useState(false);
+  const [watchProgressList, setWatchProgressList] = useState<WatchProgressRecord[]>([]);
+  const [broadcastNotices, setBroadcastNotices] = useState<BroadcastNoticeRecord[]>([]);
+  const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string }>>([]);
+  const [subtitleTracks, setSubtitleTracks] = useState<Array<{ id: number; label: string }>>([]);
+  const [qualityLevels, setQualityLevels] = useState<Array<{ id: number; label: string }>>([]);
+  const [selectedAudioIdx, setSelectedAudioIdx] = useState<number>(-1);
+  const [selectedSubtitleIdx, setSelectedSubtitleIdx] = useState<number>(-1);
+  const [selectedLevelIdx, setSelectedLevelIdx] = useState<number>(-1);
+  const [tracksMenuOpen, setTracksMenuOpen] = useState(false);
+  const [nextEpisodeCandidate, setNextEpisodeCandidate] = useState<PlaylistItem | null>(null);
+  const [nextEpisodeCountdown, setNextEpisodeCountdown] = useState<number>(0);
+
+  const seriesQueueRef = useRef<PlaylistItem[]>([]);
+  const pendingResumeSecRef = useRef<number>(0);
+  const lastProgressSavedMsRef = useRef<number>(0);
+  const failoverIdxRef = useRef<number>(0);
+  const activeItemKeyRef = useRef<string>('');
+  const activeItemRef = useRef<PlaylistItem | null>(null);
+
+  const parentalFeatureEnabled = branding.parentalControlEnabled !== false;
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === deviceSettings.activeProfileId) ?? null,
+    [profiles, deviceSettings.activeProfileId],
+  );
+  const isKidsMode = Boolean(parentalFeatureEnabled && activeProfile?.isKids);
+
   const primarySavedPlaylist = savedPlaylists[0];
   const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
 
@@ -303,10 +389,132 @@ export function MediaPlayerView({
   );
 
   useEffect(() => {
+    activeItemRef.current = activeItem;
     onActiveChannelChange?.(activeItem?.name ?? '');
-  }, [activeItem?.name, onActiveChannelChange]);
+  }, [activeItem, onActiveChannelChange]);
 
-  const openInNativePlayer = async (item: PlaylistItem) => {
+  // Load viewer profiles, parental settings, watch progress, and broadcasts
+  useEffect(() => {
+    let active = true;
+    if (deviceIdentity && kioskMode) {
+      void Promise.all([
+        fetchDeviceSettings(deviceIdentity),
+        fetchViewerProfiles(deviceIdentity),
+        fetchWatchProgress(deviceIdentity),
+      ]).then(([settings, profs, progress]) => {
+        if (!active) return;
+        setDeviceSettings(settings);
+        setProfiles(profs);
+        setWatchProgressList(progress);
+      });
+    }
+    if (branding.ownerId && branding.ownerId !== 'device' && branding.ownerId !== 'local') {
+      void fetchWorkspaceBroadcasts(branding.ownerId).then((list) => {
+        if (active) setBroadcastNotices(list);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [deviceIdentity, kioskMode, branding.ownerId, reloadTrigger]);
+
+  // Sync last native ExoPlayer watch progress when returning from Android player activity
+  useEffect(() => {
+    if (!nativePlayerAvailable || !deviceIdentity) return;
+    const syncNativeProgress = () => {
+      if (document.visibilityState !== 'visible') return;
+      void consumeLastNativePlaybackProgress().then((prog) => {
+        if (!prog || prog.durationSec < 30 || prog.positionSec < 10) return;
+        const matched = items.find((i) => i.url === prog.url);
+        const itemKey = matched ? `${getItemSection(matched)}:${matched.url}` : `movie:${prog.url}`;
+        void saveWatchProgress(deviceIdentity, {
+          itemKey,
+          title: matched?.name || prog.title || 'Título',
+          group: matched?.group || '',
+          section: matched ? getItemSection(matched) : 'movies',
+          logo: matched?.logo || '',
+          url: prog.url,
+          positionSec: prog.positionSec,
+          durationSec: prog.durationSec,
+        }).then((saved) => {
+          if (!saved) {
+            void fetchWatchProgress(deviceIdentity).then(setWatchProgressList);
+            return;
+          }
+          setWatchProgressList((prev) =>
+            [saved, ...prev.filter((p) => p.id !== saved.id)].slice(0, 24),
+          );
+        });
+      });
+    };
+    document.addEventListener('visibilitychange', syncNativeProgress);
+    window.addEventListener('focus', syncNativeProgress);
+    return () => {
+      document.removeEventListener('visibilitychange', syncNativeProgress);
+      window.removeEventListener('focus', syncNativeProgress);
+    };
+  }, [nativePlayerAvailable, deviceIdentity, items, deviceSettings.activeProfileId]);
+
+  // Global search keyboard shortcut ('/')
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || globalSearchOpen || activeItem) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      e.preventDefault();
+      setGlobalSearchOpen(true);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [globalSearchOpen, activeItem]);
+
+  // Auto-next-episode countdown ticker
+  useEffect(() => {
+    if (!nextEpisodeCandidate || nextEpisodeCountdown <= 0) return;
+    const id = window.setTimeout(() => {
+      if (nextEpisodeCountdown === 1) {
+        const next = nextEpisodeCandidate;
+        setNextEpisodeCandidate(null);
+        setNextEpisodeCountdown(0);
+        launchPlaybackNow(next);
+      } else {
+        setNextEpisodeCountdown((c) => c - 1);
+      }
+    }, 1000);
+    return () => window.clearTimeout(id);
+  });
+
+  const persistCurrentVideoProgress = () => {
+    const video = videoRef.current;
+    const current = activeItemRef.current;
+    if (!video || !current || !deviceIdentity) return;
+    const secType = getItemSection(current);
+    if (secType === 'live') return;
+    const pos = Math.floor(video.currentTime || 0);
+    const dur = Math.floor(video.duration || 0);
+    if (!Number.isFinite(pos) || !Number.isFinite(dur) || dur < 30 || pos < 10) return;
+    const itemKey = activeItemKeyRef.current || `${secType}:${current.url}`;
+    void saveWatchProgress(deviceIdentity, {
+      itemKey,
+      title: current.name,
+      group: current.group || '',
+      section: secType,
+      logo: current.logo || '',
+      url: current.url,
+      positionSec: pos,
+      durationSec: dur,
+    }).then((saved) => {
+      if (saved) {
+        setWatchProgressList((prev) =>
+          [saved, ...prev.filter((p) => p.id !== saved.id)].slice(0, 24),
+        );
+      }
+    });
+  };
+
+  const openInNativePlayer = async (item: PlaylistItem, startPosSec = 0) => {
     setNativeError('');
     onActiveChannelChange?.(item.name);
     const isLive = getItemSection(item) === 'live';
@@ -316,13 +524,70 @@ export function MediaPlayerView({
       : '';
     const epgNextTime = epgInfo?.next ? formatEpgTime(epgInfo.next.startMs) : '';
     let presenceTarget: { commitUrl: string; docName: string } | null = null;
+    let progressCommitUrl = '';
+    let progressDocName = '';
+    let progressMetaJson = '';
+    let errorLogCommitUrl = '';
+    let errorLogDocName = '';
+    let errorLogFieldsJson = '';
+
+    const failoverUrls = buildFailoverStreamUrls(
+      item.url,
+      branding.globalDnsUrl || primarySavedPlaylist?.description,
+      branding.backupDnsUrls,
+    );
+    const backupUrls = failoverUrls.slice(1);
+    const backupUrlsJson = backupUrls.length > 0 ? JSON.stringify(backupUrls) : '';
+
     if (deviceIdentity && kioskMode) {
       try {
         presenceTarget = await buildPresenceHeartbeatTarget(deviceIdentity);
       } catch {
         presenceTarget = null;
       }
+      if (!isLive) {
+        try {
+          const itemKey = `${getItemSection(item)}:${item.url}`;
+          const pt = await buildNativeProgressTarget(deviceIdentity, itemKey);
+          progressCommitUrl = pt.commitUrl;
+          progressDocName = pt.docName;
+          progressMetaJson = JSON.stringify({
+            itemKey,
+            title: item.name.slice(0, 140),
+            group: (item.group || '').slice(0, 80),
+            section: getItemSection(item),
+            logo: (item.logo || '').slice(0, 500),
+            url: item.url.slice(0, 600),
+          });
+        } catch {
+          progressCommitUrl = '';
+        }
+      }
+      if (branding.ownerId && branding.ownerId !== 'device' && branding.ownerId !== 'local') {
+        try {
+          const et = await buildNativeErrorLogTarget(branding.ownerId);
+          let host = 'desconhecido';
+          try {
+            host = new URL(item.url).host.slice(0, 160);
+          } catch {
+            host = 'url-invalida';
+          }
+          errorLogCommitUrl = et.commitUrl;
+          errorLogDocName = et.docName;
+          errorLogFieldsJson = JSON.stringify({
+            ownerId: branding.ownerId,
+            macAddress: deviceIdentity.macAddress,
+            channelTitle: item.name.slice(0, 120),
+            streamHost: host,
+            appVersion: '1.0.0',
+            platform: 'android',
+          });
+        } catch {
+          errorLogCommitUrl = '';
+        }
+      }
     }
+
     const epgSchedule = isLive
       ? [...(epgInfo?.now ? [epgInfo.now] : []), ...(epgInfo?.upcoming ?? [])]
           .slice(0, 8)
@@ -349,6 +614,14 @@ export function MediaPlayerView({
         presenceCommitUrl: presenceTarget?.commitUrl,
         presenceDocName: presenceTarget?.docName,
         presenceSessionStartedAtMs: sessionStartedAtMs,
+        backupUrlsJson,
+        startPositionMs: !isLive && startPosSec > 5 ? Math.floor(startPosSec * 1000) : 0,
+        errorLogCommitUrl,
+        errorLogDocName,
+        errorLogFieldsJson,
+        progressCommitUrl,
+        progressDocName,
+        progressMetaJson,
       });
     } catch (err) {
       setNativeError(
@@ -358,6 +631,10 @@ export function MediaPlayerView({
   };
 
   const closeFullscreenPlayer = () => {
+    persistCurrentVideoProgress();
+    setNextEpisodeCandidate(null);
+    setNextEpisodeCountdown(0);
+    setTracksMenuOpen(false);
     setSelectedId(null);
     onActiveChannelChange?.('');
     if (document.fullscreenElement && document.exitFullscreen) {
@@ -661,7 +938,7 @@ export function MediaPlayerView({
     }
   }, [initialPlaylistUrl]);
 
-  // Browser HLS.js playback (web preview only — native APK uses ExoPlayer Activity directly)
+  // Browser HLS.js playback with automatic DNS failover, signed token proxy, tracks & resume
   useEffect(() => {
     if (nativePlayerAvailable) {
       return;
@@ -673,6 +950,16 @@ export function MediaPlayerView({
       hlsRef.current = null;
     }
 
+    setAudioTracks([]);
+    setSubtitleTracks([]);
+    setQualityLevels([]);
+    setSelectedAudioIdx(-1);
+    setSelectedSubtitleIdx(-1);
+    setSelectedLevelIdx(-1);
+    setTracksMenuOpen(false);
+    setNextEpisodeCandidate(null);
+    setNextEpisodeCountdown(0);
+
     if (!video || !activeItem) {
       setIsPlaying(false);
       setBuffering(false);
@@ -680,108 +967,245 @@ export function MediaPlayerView({
       return;
     }
 
+    let cancelled = false;
     setPlaybackError('');
     setBuffering(true);
-    const streamUrl = activeItem.url;
-    const isMixedContent = window.location.protocol === 'https:' && /^http:\/\//i.test(streamUrl);
-    const looksHls = /\.m3u8(\?|$)/i.test(streamUrl) || streamUrl.toLowerCase().includes('m3u8');
+    failoverIdxRef.current = 0;
 
-    const tryNativePlayback = () => {
-      video.src = streamUrl;
-      video.load();
-      video
-        .play()
-        .then(() => {
-          setBuffering(false);
-          setIsPlaying(true);
-        })
-        .catch(() => {
-          setBuffering(false);
-          setIsPlaying(false);
-          if (isMixedContent) {
-            setPlaybackError(
-              'Fluxo HTTP bloqueado dentro de página HTTPS (Mixed Content). No APK atualizado o suporte HTTP está liberado.',
-            );
+    const candidates = buildFailoverStreamUrls(
+      activeItem.url,
+      branding.globalDnsUrl || primarySavedPlaylist?.description,
+      branding.backupDnsUrls,
+    );
+
+    const seekPendingResume = () => {
+      if (pendingResumeSecRef.current > 5 && getItemSection(activeItem) !== 'live') {
+        const target = pendingResumeSecRef.current;
+        pendingResumeSecRef.current = 0;
+        try {
+          if (video.duration > target + 5) {
+            video.currentTime = target;
           }
-        });
+        } catch {
+          // Ignore seek errors on unseekable streams
+        }
+      }
     };
 
-    if (looksHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: typeof Worker !== 'undefined',
-        lowLatencyMode: true,
-        startLevel: 0,
-        maxBufferLength: 6,
-        maxMaxBufferLength: 18,
-        maxBufferHole: 0.3,
-        nudgeOffset: 0.1,
-        backBufferLength: 4,
-        startFragPrefetch: true,
-        testBandwidth: false,
-        abrEwmaDefaultEstimate: 800000,
-        liveSyncDurationCount: 2,
-        liveMaxLatencyDurationCount: 5,
-        manifestLoadingTimeOut: 5000,
-        levelLoadingTimeOut: 5000,
-        fragLoadingTimeOut: 7000,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingMaxRetry: 2,
-        fragLoadingMaxRetry: 3,
-        xhrSetup: (xhr) => {
-          xhr.withCredentials = false;
-        },
-      });
-      hlsRef.current = hls;
-      hls.loadSource(streamUrl);
-      hls.attachMedia(video);
+    const reportFinalError = (code: string, message: string, urlUsed: string) => {
+      setBuffering(false);
+      setIsPlaying(false);
+      setPlaybackError(message);
+      if (branding.ownerId && branding.ownerId !== 'device' && branding.ownerId !== 'local' && deviceIdentity) {
+        void recordPlaybackErrorLog({
+          ownerId: branding.ownerId,
+          macAddress: deviceIdentity.macAddress,
+          channelTitle: activeItem.name,
+          streamUrl: urlUsed,
+          errorCode: code,
+          errorMessage: message,
+          appVersion: 'web',
+          platform: 'web',
+        });
+      }
+    };
 
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setBuffering(false);
+    const startAttempt = async (attemptIdx: number) => {
+      if (cancelled) return;
+      const rawStreamUrl = candidates[attemptIdx] || activeItem.url;
+      let streamUrl = rawStreamUrl;
+
+      if (branding.streamProxyEnabled && deviceIdentity) {
+        const proxied = await requestSignedStreamUrl(
+          branding.pixApiBaseUrl || '',
+          deviceIdentity,
+          rawStreamUrl,
+        );
+        if (cancelled) return;
+        if (proxied) streamUrl = proxied;
+      }
+
+      const isMixedContent = window.location.protocol === 'https:' && /^http:\/\//i.test(streamUrl);
+      const looksHls =
+        /\.m3u8(\?|$)/i.test(rawStreamUrl) ||
+        rawStreamUrl.toLowerCase().includes('m3u8') ||
+        streamUrl.includes('/api/stream/proxy');
+
+      const tryNextBackupOrFail = (code: string, message: string) => {
+        if (cancelled) return;
+        if (attemptIdx + 1 < candidates.length) {
+          failoverIdxRef.current = attemptIdx + 1;
+          void startAttempt(attemptIdx + 1);
+          return;
+        }
+        reportFinalError(code, message, rawStreamUrl);
+      };
+
+      const tryNativePlayback = () => {
+        video.src = streamUrl;
+        video.load();
         video
           .play()
-          .then(() => setIsPlaying(true))
-          .catch(() => setIsPlaying(false));
-      });
+          .then(() => {
+            if (cancelled) return;
+            setBuffering(false);
+            setIsPlaying(true);
+            seekPendingResume();
+          })
+          .catch(() => {
+            if (cancelled) return;
+            if (isMixedContent) {
+              tryNextBackupOrFail(
+                'MIXED_CONTENT',
+                'Fluxo HTTP bloqueado dentro de página HTTPS. No APK atualizado o suporte HTTP está liberado.',
+              );
+            } else {
+              tryNextBackupOrFail(
+                'NATIVE_PLAY_FAILED',
+                'Não foi possível reproduzir este fluxo diretamente no navegador.',
+              );
+            }
+          });
+      };
 
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          hls.destroy();
+      if (looksHls && Hls.isSupported()) {
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
           hlsRef.current = null;
-          if (video.canPlayType('application/vnd.apple.mpegurl')) {
-            tryNativePlayback();
-            return;
-          }
-          setBuffering(false);
-          setIsPlaying(false);
-          if (isMixedContent) {
-            setPlaybackError(
-              'Fluxo HTTP bloqueado em página HTTPS (Mixed Content). Use uma URL HTTPS ou abra no APK atualizado.',
-            );
-          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            setPlaybackError(
-              'Falha de rede ou bloqueio CORS ao abrir este fluxo. Confirme se o servidor está online ou teste no APK.',
-            );
-          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            setPlaybackError('Erro de decodificação de mídia. Tente recarregar o fluxo.');
-          } else {
-            setPlaybackError('Não foi possível reproduzir este fluxo.');
-          }
         }
-      });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl') || !looksHls) {
-      tryNativePlayback();
-    } else {
-      setBuffering(false);
-      setPlaybackError('Seu navegador não oferece suporte nativo para este formato de stream.');
-    }
+        const hls = new Hls({
+          enableWorker: typeof Worker !== 'undefined',
+          lowLatencyMode: true,
+          startLevel: 0,
+          maxBufferLength: 6,
+          maxMaxBufferLength: 18,
+          maxBufferHole: 0.3,
+          nudgeOffset: 0.1,
+          backBufferLength: 4,
+          startFragPrefetch: true,
+          testBandwidth: false,
+          abrEwmaDefaultEstimate: 800000,
+          liveSyncDurationCount: 2,
+          liveMaxLatencyDurationCount: 5,
+          manifestLoadingTimeOut: 5000,
+          levelLoadingTimeOut: 5000,
+          fragLoadingTimeOut: 7000,
+          manifestLoadingMaxRetry: 2,
+          levelLoadingMaxRetry: 2,
+          fragLoadingMaxRetry: 3,
+          xhrSetup: (xhr) => {
+            xhr.withCredentials = false;
+          },
+        });
+        hlsRef.current = hls;
+
+        const syncTracks = () => {
+          setAudioTracks(
+            hls.audioTracks.map((t, idx) => ({
+              id: idx,
+              label: t.name || t.lang || `Áudio ${idx + 1}`,
+            })),
+          );
+          setSelectedAudioIdx(hls.audioTrack);
+          setSubtitleTracks(
+            hls.subtitleTracks.map((t, idx) => ({
+              id: idx,
+              label: t.name || t.lang || `Legenda ${idx + 1}`,
+            })),
+          );
+          setSelectedSubtitleIdx(hls.subtitleTrack);
+          setQualityLevels(
+            hls.levels.map((lv, idx) => ({
+              id: idx,
+              label: lv.height ? `${lv.height}p` : `Nível ${idx + 1}`,
+            })),
+          );
+          setSelectedLevelIdx(hls.currentLevel);
+        };
+
+        hls.loadSource(streamUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (cancelled) return;
+          setBuffering(false);
+          syncTracks();
+          video
+            .play()
+            .then(() => {
+              setIsPlaying(true);
+              seekPendingResume();
+            })
+            .catch(() => setIsPlaying(false));
+        });
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncTracks);
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, syncTracks);
+
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (data.fatal) {
+            hls.destroy();
+            hlsRef.current = null;
+            if (video.canPlayType('application/vnd.apple.mpegurl')) {
+              tryNativePlayback();
+              return;
+            }
+            if (isMixedContent) {
+              tryNextBackupOrFail(
+                'MIXED_CONTENT',
+                'Fluxo HTTP bloqueado em página HTTPS. Use uma URL HTTPS ou abra no APK atualizado.',
+              );
+            } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+              tryNextBackupOrFail(
+                'NETWORK_ERROR',
+                'Falha de rede ou bloqueio CORS ao abrir este fluxo. Confirme se o servidor está online ou teste no APK.',
+              );
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              tryNextBackupOrFail(
+                'MEDIA_ERROR',
+                'Erro de decodificação de mídia. Tente recarregar o fluxo.',
+              );
+            } else {
+              tryNextBackupOrFail('HLS_FATAL', 'Não foi possível reproduzir este fluxo.');
+            }
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl') || !looksHls) {
+        tryNativePlayback();
+      } else {
+        tryNextBackupOrFail(
+          'UNSUPPORTED_FORMAT',
+          'Seu navegador não oferece suporte nativo para este formato de stream.',
+        );
+      }
+    };
+
+    void startAttempt(0);
 
     return () => {
+      cancelled = true;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-  }, [activeItem, reloadTick, nativePlayerAvailable]);
+  }, [
+    activeItem,
+    reloadTick,
+    nativePlayerAvailable,
+    branding.backupDnsUrls,
+    branding.globalDnsUrl,
+    branding.ownerId,
+    branding.pixApiBaseUrl,
+    branding.streamProxyEnabled,
+    deviceIdentity,
+    primarySavedPlaylist?.description,
+  ]);
+
+  // Filter out adult content when Kids profile is active
+  const visibleCatalogItems = useMemo(() => {
+    if (!isKidsMode) return items;
+    return items.filter((item) => !isAdultOrRestrictedItem(item));
+  }, [items, isKidsMode]);
 
   // Count items per tab (Ao vivo / Filmes / Séries / Favoritos)
   const tabCounts = useMemo(() => {
@@ -789,7 +1213,7 @@ export function MediaPlayerView({
     let movies = 0;
     let series = 0;
     let favs = 0;
-    for (const item of items) {
+    for (const item of visibleCatalogItems) {
       const section = getItemSection(item);
       if (section === 'live') live++;
       else if (section === 'movies') movies++;
@@ -797,15 +1221,15 @@ export function MediaPlayerView({
       if (favoritesSet.has(item.url)) favs++;
     }
     return { live, movies, series, favorites: favs };
-  }, [items, favoritesSet]);
+  }, [visibleCatalogItems, favoritesSet]);
 
   // Items in the active tab
   const tabItems = useMemo(() => {
     if (activeTab === 'favorites') {
-      return items.filter((item) => favoritesSet.has(item.url));
+      return visibleCatalogItems.filter((item) => favoritesSet.has(item.url));
     }
-    return items.filter((item) => getItemSection(item) === activeTab);
-  }, [items, activeTab, favoritesSet]);
+    return visibleCatalogItems.filter((item) => getItemSection(item) === activeTab);
+  }, [visibleCatalogItems, activeTab, favoritesSet]);
 
   // Categories sidebar for the active tab with exact counts
   const categories = useMemo(() => {
@@ -858,18 +1282,67 @@ export function MediaPlayerView({
     setOnly4k(false);
   };
 
-  const launchPlaybackNow = (item: PlaylistItem) => {
-    setDetailItem(null);
-    if (nativePlayerAvailable) {
-      setSelectedId(null);
-      void openInNativePlayer(item);
+  const launchPlaybackNow = (item: PlaylistItem, startPosSec = 0) => {
+    const startExec = () => {
+      setDetailItem(null);
+      const sec = getItemSection(item);
+      activeItemKeyRef.current = `${sec}:${item.url}`;
+      pendingResumeSecRef.current = startPosSec;
+      lastProgressSavedMsRef.current = 0;
+      if (nativePlayerAvailable) {
+        setSelectedId(null);
+        void openInNativePlayer(item, startPosSec);
+        return;
+      }
+      setSelectedId(item.id);
+      setHudVisible(true);
+    };
+
+    if (
+      parentalFeatureEnabled &&
+      deviceSettings.parentalEnabled &&
+      deviceSettings.parentalPinHash &&
+      !adultUnlocked &&
+      isAdultOrRestrictedItem(item)
+    ) {
+      setPinModal({
+        mode: 'verify',
+        title: 'Conteúdo protegido (+18)',
+        subtitle: 'Digite o PIN parental de 4 dígitos para continuar.',
+        onUnlocked: () => {
+          setAdultUnlocked(true);
+          startExec();
+        },
+      });
       return;
     }
-    setSelectedId(item.id);
-    setHudVisible(true);
+
+    startExec();
   };
 
   const handleCardSelect = (item: PlaylistItem) => {
+    if (
+      parentalFeatureEnabled &&
+      deviceSettings.parentalEnabled &&
+      deviceSettings.parentalPinHash &&
+      !adultUnlocked &&
+      isAdultOrRestrictedItem(item)
+    ) {
+      setPinModal({
+        mode: 'verify',
+        title: 'Conteúdo protegido (+18)',
+        subtitle: 'Digite o PIN parental de 4 dígitos para abrir.',
+        onUnlocked: () => {
+          setAdultUnlocked(true);
+          handleCardSelectUnlocked(item);
+        },
+      });
+      return;
+    }
+    handleCardSelectUnlocked(item);
+  };
+
+  const handleCardSelectUnlocked = (item: PlaylistItem) => {
     const section = getItemSection(item);
     // Canais ao vivo abrem instantaneamente (zapping rápido)
     if (section === 'live') {
@@ -1205,6 +1678,123 @@ export function MediaPlayerView({
                 <RefreshCw className="w-3.5 h-3.5" />
                 Tentar novamente
               </button>
+            </div>
+          )}
+
+          {/* Quick enterprise strip: Global Search, Profiles/PIN, Support QR */}
+          <div className="relative z-10 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setGlobalSearchOpen(true)}
+              className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#121620]/90 hover:bg-[#192030] border border-white/10 hover:border-sky-400/40 text-xs font-medium text-slate-200 cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" style={{ color: accent.text }} />
+              <span>Busca global</span>
+              <span className="hidden sm:inline text-[10px] font-mono text-slate-500">/</span>
+            </button>
+
+            {parentalFeatureEnabled && (
+              <button
+                type="button"
+                onClick={() => setProfilesModalOpen(true)}
+                className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#121620]/90 hover:bg-[#192030] border border-white/10 hover:border-sky-400/40 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-sky-300" />
+                <span>{activeProfile ? activeProfile.name : 'Principal'}</span>
+                {deviceSettings.parentalEnabled && (
+                  <Lock className="w-3 h-3 text-amber-400" />
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => (onOpenSupportQr ? onOpenSupportQr() : setLocalSupportQrOpen(true))}
+              className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#121620]/90 hover:bg-[#192030] border border-white/10 hover:border-sky-400/40 text-xs font-medium text-slate-200 cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Suporte / Termos</span>
+            </button>
+          </div>
+
+          {/* Continue watching rail */}
+          {watchProgressList.length > 0 && (
+            <div className="relative z-10 space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Continuar assistindo
+              </p>
+              <div className="flex gap-3 overflow-x-auto pb-1">
+                {watchProgressList.slice(0, 10).map((entry) => {
+                  const pct =
+                    entry.durationSec > 0
+                      ? Math.max(2, Math.min(98, Math.round((entry.positionSec / entry.durationSec) * 100)))
+                      : 0;
+                  return (
+                    <div
+                      key={entry.id}
+                      className="group relative w-44 sm:w-52 shrink-0 rounded-xl bg-[#0C121E]/95 border border-white/10 hover:border-sky-400/50 overflow-hidden transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const matched = items.find((i) => i.url === entry.url);
+                          const target: PlaylistItem = matched ?? {
+                            id: `resume_${entry.id}`,
+                            name: entry.title,
+                            group: entry.group,
+                            url: entry.url,
+                            logo: entry.logo,
+                            section: entry.section,
+                          };
+                          launchPlaybackNow(target, entry.positionSec);
+                        }}
+                        className="w-full text-left cursor-pointer"
+                      >
+                        <div className="relative aspect-[16/9] bg-[#050912] flex items-center justify-center overflow-hidden">
+                          {entry.logo ? (
+                            <img
+                              src={entry.logo}
+                              alt=""
+                              className="w-full h-full object-cover"
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <Film className="w-6 h-6 text-slate-600" />
+                          )}
+                          <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
+                            <div
+                              className="h-full"
+                              style={{ width: `${pct}%`, backgroundColor: accent.primary }}
+                            />
+                          </div>
+                        </div>
+                        <div className="p-2.5">
+                          <p className="text-xs font-semibold text-white truncate">{entry.title}</p>
+                          <p className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">
+                            {pct}% assistido
+                          </p>
+                        </div>
+                      </button>
+                      {deviceIdentity && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void removeWatchProgress(deviceIdentity, entry.id);
+                            setWatchProgressList((prev) =>
+                              prev.filter((p) => p.id !== entry.id),
+                            );
+                          }}
+                          aria-label="Remover de continuar assistindo"
+                          className="absolute top-1.5 right-1.5 p-1 rounded-md bg-black/70 text-slate-300 hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -1598,7 +2188,35 @@ export function MediaPlayerView({
                     setBuffering(false);
                     setIsPlaying(true);
                   }}
-                  onPause={() => setIsPlaying(false)}
+                  onPause={() => {
+                    setIsPlaying(false);
+                    persistCurrentVideoProgress();
+                  }}
+                  onTimeUpdate={() => {
+                    const now = Date.now();
+                    if (now - lastProgressSavedMsRef.current >= 15000) {
+                      lastProgressSavedMsRef.current = now;
+                      persistCurrentVideoProgress();
+                    }
+                  }}
+                  onEnded={() => {
+                    setIsPlaying(false);
+                    const current = activeItemRef.current;
+                    if (current && deviceIdentity && getItemSection(current) !== 'live') {
+                      const key = activeItemKeyRef.current || `${getItemSection(current)}:${current.url}`;
+                      void computeItemHash(key).then((h) => {
+                        void removeWatchProgress(deviceIdentity, h);
+                        setWatchProgressList((prev) => prev.filter((p) => p.id !== h));
+                      });
+                    }
+                    if (current && seriesQueueRef.current.length > 0) {
+                      const idx = seriesQueueRef.current.findIndex((ep) => ep.url === current.url);
+                      if (idx >= 0 && idx + 1 < seriesQueueRef.current.length) {
+                        setNextEpisodeCandidate(seriesQueueRef.current[idx + 1]);
+                        setNextEpisodeCountdown(8);
+                      }
+                    }
+                  }}
                   onError={() => {
                     if (!hlsRef.current) {
                       setBuffering(false);
@@ -1610,6 +2228,45 @@ export function MediaPlayerView({
                   }}
                   className={`w-full h-full bg-black ${coverFit ? 'object-cover' : 'object-contain'}`}
                 />
+
+                {nextEpisodeCandidate && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="fixed bottom-24 right-5 z-30 w-72 bg-[#0B1220]/95 border border-sky-400/40 rounded-xl p-4 space-y-2.5 shadow-2xl"
+                  >
+                    <p className="text-[11px] uppercase tracking-wider text-sky-300 font-semibold">
+                      Próximo episódio em {nextEpisodeCountdown}s
+                    </p>
+                    <p className="text-xs font-semibold text-white truncate">
+                      {nextEpisodeCandidate.name}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = nextEpisodeCandidate;
+                          setNextEpisodeCandidate(null);
+                          setNextEpisodeCountdown(0);
+                          launchPlaybackNow(next);
+                        }}
+                        className="flex-1 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer"
+                        style={{ backgroundColor: accent.primary }}
+                      >
+                        Assistir agora
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNextEpisodeCandidate(null);
+                          setNextEpisodeCountdown(0);
+                        }}
+                        className="px-3 py-2 text-xs text-slate-300 border border-white/15 rounded-lg cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Top futuristic obsidian glass HUD */}
                 <div
@@ -1839,6 +2496,135 @@ export function MediaPlayerView({
                             <CalendarClock className="w-4 h-4" />
                             <span className="hidden sm:inline">EPG</span>
                           </button>
+                        )}
+                        {(audioTracks.length > 1 || subtitleTracks.length > 0 || qualityLevels.length > 1) && (
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTracksMenuOpen((v) => !v);
+                                bumpHudVisibility();
+                              }}
+                              aria-label="Áudio, legendas e qualidade"
+                              className="min-h-[44px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-slate-100 bg-white/[0.08] hover:bg-white/[0.15] rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <SlidersHorizontal className="w-4 h-4" />
+                              <span className="hidden sm:inline">Faixas</span>
+                            </button>
+
+                            {tracksMenuOpen && (
+                              <div className="absolute bottom-14 right-0 w-64 bg-[#0B1220]/95 border border-white/15 rounded-xl p-3 space-y-3 shadow-2xl z-40">
+                                {qualityLevels.length > 1 && (
+                                  <div className="space-y-1">
+                                    <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                                      Qualidade
+                                    </p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                                          setSelectedLevelIdx(-1);
+                                        }}
+                                        className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                                          selectedLevelIdx === -1
+                                            ? 'bg-sky-500/20 border-sky-400/50 text-white'
+                                            : 'border-white/10 text-slate-300'
+                                        }`}
+                                      >
+                                        Auto
+                                      </button>
+                                      {qualityLevels.map((lv) => (
+                                        <button
+                                          key={lv.id}
+                                          type="button"
+                                          onClick={() => {
+                                            if (hlsRef.current) hlsRef.current.currentLevel = lv.id;
+                                            setSelectedLevelIdx(lv.id);
+                                          }}
+                                          className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                                            selectedLevelIdx === lv.id
+                                              ? 'bg-sky-500/20 border-sky-400/50 text-white'
+                                              : 'border-white/10 text-slate-300'
+                                          }`}
+                                        >
+                                          {lv.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {audioTracks.length > 1 && (
+                                  <div className="space-y-1">
+                                    <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                                      Áudio
+                                    </p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {audioTracks.map((t) => (
+                                        <button
+                                          key={t.id}
+                                          type="button"
+                                          onClick={() => {
+                                            if (hlsRef.current) hlsRef.current.audioTrack = t.id;
+                                            setSelectedAudioIdx(t.id);
+                                          }}
+                                          className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                                            selectedAudioIdx === t.id
+                                              ? 'bg-sky-500/20 border-sky-400/50 text-white'
+                                              : 'border-white/10 text-slate-300'
+                                          }`}
+                                        >
+                                          {t.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {subtitleTracks.length > 0 && (
+                                  <div className="space-y-1">
+                                    <p className="text-[10px] uppercase tracking-wider text-slate-400">
+                                      Legendas
+                                    </p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (hlsRef.current) hlsRef.current.subtitleTrack = -1;
+                                          setSelectedSubtitleIdx(-1);
+                                        }}
+                                        className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                                          selectedSubtitleIdx === -1
+                                            ? 'bg-sky-500/20 border-sky-400/50 text-white'
+                                            : 'border-white/10 text-slate-300'
+                                        }`}
+                                      >
+                                        Desativar
+                                      </button>
+                                      {subtitleTracks.map((t) => (
+                                        <button
+                                          key={t.id}
+                                          type="button"
+                                          onClick={() => {
+                                            if (hlsRef.current) hlsRef.current.subtitleTrack = t.id;
+                                            setSelectedSubtitleIdx(t.id);
+                                          }}
+                                          className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                                            selectedSubtitleIdx === t.id
+                                              ? 'bg-sky-500/20 border-sky-400/50 text-white'
+                                              : 'border-white/10 text-slate-300'
+                                          }`}
+                                        >
+                                          {t.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         )}
                         <button
                           type="button"
@@ -2537,6 +3323,25 @@ export function MediaPlayerView({
                 </div>
               )}
 
+              {broadcastNotices.length > 0 && (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Comunicados ativos
+                  </p>
+                  {broadcastNotices.map((notice) => (
+                    <div
+                      key={notice.id}
+                      className="bg-[#0B0E14] border border-[#232A3B] rounded-xl p-3.5 space-y-1"
+                    >
+                      <p className="text-xs font-semibold text-white">{notice.title}</p>
+                      <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
+                        {notice.body}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {(deviceIdentity || expiresAt || branding.supportContact) && (
                 <div className="bg-[#0B0E14] border border-[#232A3B] rounded-xl p-4 space-y-2.5 text-xs">
                   {expiresAt && (
@@ -2913,7 +3718,15 @@ export function MediaPlayerView({
                         <button
                           key={ep.id}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            seriesQueueRef.current = activeSeason.episodes.map((candidate) => ({
+                              ...detailItem,
+                              id: `${detailItem.id}_ep_${candidate.id}`,
+                              name: `${detailItem.name} · ${candidate.title}`,
+                              url: candidate.url,
+                              logo: candidate.cover || mergedLogo,
+                              description: candidate.description || mergedDesc,
+                            }));
                             launchPlaybackNow({
                               ...detailItem,
                               id: `${detailItem.id}_ep_${ep.id}`,
@@ -2921,8 +3734,8 @@ export function MediaPlayerView({
                               url: ep.url,
                               logo: ep.cover || mergedLogo,
                               description: ep.description || mergedDesc,
-                            })
-                          }
+                            });
+                          }}
                           className="text-left p-3 rounded-xl bg-[#040914]/90 border border-sky-400/15 hover:border-sky-400/50 transition-colors flex items-start gap-3 cursor-pointer"
                         >
                           <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-300 font-mono text-xs font-bold flex items-center justify-center shrink-0">
@@ -2950,6 +3763,136 @@ export function MediaPlayerView({
           </div>
         );
       })()}
+
+      {globalSearchOpen && (
+        <GlobalSearchModal
+          items={visibleCatalogItems}
+          getSection={getItemSection}
+          accentPrimary={accent.primary}
+          onSelectItem={handleCardSelect}
+          onClose={() => setGlobalSearchOpen(false)}
+        />
+      )}
+
+      {profilesModalOpen && deviceIdentity && (
+        <ProfilesModal
+          profiles={profiles}
+          activeProfileId={deviceSettings.activeProfileId}
+          hasPin={Boolean(deviceSettings.parentalEnabled && deviceSettings.parentalPinHash)}
+          accentPrimary={accent.primary}
+          onSelectProfile={(profile) => {
+            const nextId = profile?.id || '';
+            const selectExec = () => {
+              const nextSettings = { ...deviceSettings, activeProfileId: nextId };
+              setDeviceSettings(nextSettings);
+              setAdultUnlocked(false);
+              void saveActiveProfileToSettings(deviceIdentity, nextId, nextSettings);
+            };
+            if (
+              activeProfile?.isKids &&
+              !profile?.isKids &&
+              deviceSettings.parentalEnabled &&
+              deviceSettings.parentalPinHash
+            ) {
+              setPinModal({
+                mode: 'verify',
+                title: 'Sair do perfil Kids',
+                subtitle: 'Digite o PIN parental para trocar de perfil.',
+                onUnlocked: selectExec,
+              });
+              return;
+            }
+            selectExec();
+          }}
+          onCreateProfile={async (draft) => {
+            const created = await createViewerProfile(deviceIdentity, draft);
+            setProfiles((prev) => [...prev, created]);
+          }}
+          onDeleteProfile={async (profileId) => {
+            await deleteViewerProfile(deviceIdentity, profileId);
+            setProfiles((prev) => prev.filter((p) => p.id !== profileId));
+            if (deviceSettings.activeProfileId === profileId) {
+              const nextSettings = { ...deviceSettings, activeProfileId: '' };
+              setDeviceSettings(nextSettings);
+              void saveActiveProfileToSettings(deviceIdentity, '', nextSettings);
+            }
+          }}
+          onOpenPinSetup={() => {
+            setProfilesModalOpen(false);
+            setPinModal({
+              mode: 'setup',
+              title: deviceSettings.parentalEnabled ? 'Alterar PIN parental' : 'Definir PIN parental',
+              subtitle: 'Escolha um PIN de 4 dígitos para proteger conteúdos +18 e o perfil Kids.',
+            });
+          }}
+          onClose={() => setProfilesModalOpen(false)}
+        />
+      )}
+
+      {pinModal && deviceIdentity && (
+        <ParentalPinModal
+          mode={pinModal.mode}
+          title={pinModal.title}
+          subtitle={pinModal.subtitle}
+          accentPrimary={accent.primary}
+          onSubmit={async (pin) => {
+            const lookupHash = await computeDeviceLookupHash(
+              deviceIdentity.macAddress,
+              deviceIdentity.deviceKey,
+            );
+            const hashed = await hashParentalPin(lookupHash, pin);
+            if (pinModal.mode === 'verify') {
+              if (hashed === deviceSettings.parentalPinHash) {
+                const cb = pinModal.onUnlocked;
+                setPinModal(null);
+                cb?.();
+                return null;
+              }
+              return 'PIN incorreto. Tente novamente.';
+            }
+            const saved = await saveParentalPin(
+              deviceIdentity,
+              pin,
+              true,
+              branding.ownerId,
+            );
+            setDeviceSettings((prev) => ({
+              ...prev,
+              parentalPinHash: saved.pinHash,
+              parentalEnabled: saved.enabled,
+            }));
+            setPinModal(null);
+            return null;
+          }}
+          onRemove={
+            pinModal.mode === 'setup' && deviceSettings.parentalEnabled
+              ? async () => {
+                  await saveParentalPin(deviceIdentity, '', false, branding.ownerId);
+                  setDeviceSettings((prev) => ({
+                    ...prev,
+                    parentalPinHash: '',
+                    parentalEnabled: false,
+                  }));
+                  setPinModal(null);
+                }
+              : undefined
+          }
+          onClose={() => setPinModal(null)}
+        />
+      )}
+
+      {localSupportQrOpen && (
+        <SupportQrModal
+          appName={branding.appName}
+          supportQrUrl={branding.supportQrUrl}
+          supportContact={branding.supportContact}
+          officialSiteUrl={branding.officialSiteUrl}
+          termsUrl={branding.termsUrl}
+          privacyUrl={branding.privacyUrl}
+          accentPrimary={accent.primary}
+          onClose={() => setLocalSupportQrOpen(false)}
+        />
+      )}
     </div>
   );
 }

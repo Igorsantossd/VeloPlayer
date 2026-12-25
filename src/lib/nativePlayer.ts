@@ -65,7 +65,22 @@ interface NativePlayerPluginBridge {
     presenceCommitUrl?: string;
     presenceDocName?: string;
     presenceSessionStartedAtMs?: number;
+    backupUrlsJson?: string;
+    startPositionMs?: number;
+    errorLogCommitUrl?: string;
+    errorLogDocName?: string;
+    errorLogFieldsJson?: string;
+    progressCommitUrl?: string;
+    progressDocName?: string;
+    progressMetaJson?: string;
   }): Promise<{ launched: boolean }>;
+  consumeLastPlaybackProgress?(): Promise<{
+    hasProgress?: boolean;
+    url?: string;
+    title?: string;
+    positionMs?: number;
+    durationMs?: number;
+  }>;
   fetchText?(options: { url: string }): Promise<{ status: number; body: string; finalUrl?: string }>;
   getAppInfo?(): Promise<NativeAppInfo>;
   getDeviceIdentity?(): Promise<{
@@ -300,6 +315,14 @@ export async function playWithNativeExoPlayer(options: {
   presenceCommitUrl?: string;
   presenceDocName?: string;
   presenceSessionStartedAtMs?: number;
+  backupUrlsJson?: string;
+  startPositionMs?: number;
+  errorLogCommitUrl?: string;
+  errorLogDocName?: string;
+  errorLogFieldsJson?: string;
+  progressCommitUrl?: string;
+  progressDocName?: string;
+  progressMetaJson?: string;
 }): Promise<boolean> {
   const bridge = getBridge();
   if (!bridge) return false;
@@ -325,6 +348,39 @@ export async function playWithNativeExoPlayer(options: {
     presenceCommitUrl: options.presenceCommitUrl ?? '',
     presenceDocName: options.presenceDocName ?? '',
     presenceSessionStartedAtMs: options.presenceSessionStartedAtMs ?? 0,
+    backupUrlsJson: (options.backupUrlsJson ?? '').slice(0, 4096),
+    startPositionMs:
+      typeof options.startPositionMs === 'number' && Number.isFinite(options.startPositionMs)
+        ? Math.max(0, Math.trunc(options.startPositionMs))
+        : 0,
+    errorLogCommitUrl: options.errorLogCommitUrl ?? '',
+    errorLogDocName: options.errorLogDocName ?? '',
+    errorLogFieldsJson: (options.errorLogFieldsJson ?? '').slice(0, 4096),
+    progressCommitUrl: options.progressCommitUrl ?? '',
+    progressDocName: options.progressDocName ?? '',
+    progressMetaJson: (options.progressMetaJson ?? '').slice(0, 4096),
   });
   return Boolean(result?.launched);
+}
+
+export async function consumeLastNativePlaybackProgress(): Promise<{
+  url: string;
+  title: string;
+  positionSec: number;
+  durationSec: number;
+} | null> {
+  const bridge = getBridge();
+  if (!bridge?.consumeLastPlaybackProgress) return null;
+  try {
+    const res = await bridge.consumeLastPlaybackProgress();
+    if (!res?.hasProgress || !res.url || !res.durationMs || !res.positionMs) return null;
+    return {
+      url: res.url,
+      title: res.title || '',
+      positionSec: Math.max(0, Math.floor(res.positionMs / 1000)),
+      durationSec: Math.max(0, Math.floor(res.durationMs / 1000)),
+    };
+  } catch {
+    return null;
+  }
 }

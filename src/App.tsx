@@ -14,6 +14,7 @@ import {
   MonitorPlay,
   Palette,
   QrCode,
+  Radio,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -25,6 +26,7 @@ import {
   ACCENT_PRESETS,
   DEFAULT_BRANDING,
   DEFAULT_FIRST_ACCESS_BACKDROP_PATH,
+  type ConcurrentSessionRecord,
   type DeviceConfigRecord,
   type NavSection,
   type WorkspaceBranding,
@@ -93,6 +95,16 @@ import { BranchPortalView } from './components/BranchPortalView';
 import { SecurityAccessView } from './components/SecurityAccessView';
 import { ResellersView } from './components/ResellersView';
 import { ResellerPortalView } from './components/ResellerPortalView';
+import { StreamingEnterpriseView } from './components/StreamingEnterpriseView';
+import {
+  ConcurrentLimitModal,
+  SupportQrModal,
+} from './components/PlayerEnterpriseModals';
+import {
+  getOrCreateSessionId,
+  registerOrHeartbeatConcurrentSession,
+  removeConcurrentSession,
+} from './lib/streamingEnterprise';
 import { ClientPixModal } from './components/ClientPixModal';
 
 const IS_PLAYER_ONLY_APP = import.meta.env.VITE_APP_MODE === 'player';
@@ -107,6 +119,7 @@ const ALL_NAV_ITEMS: { key: NavSection; label: string; icon: typeof MonitorPlay 
   { key: 'servers', label: 'Servidores / DNS', icon: Server },
   { key: 'playlists', label: 'Playlists', icon: ListMusic },
   { key: 'security', label: 'Segurança e Acessos', icon: ShieldBan },
+  { key: 'enterprise', label: 'Operação / Streaming', icon: Radio },
   { key: 'branding', label: 'Marca', icon: Palette },
   { key: 'updates', label: 'Atualização do App', icon: ArrowUpCircle },
   { key: 'player', label: 'Prévia do player', icon: MonitorPlay },
@@ -151,6 +164,10 @@ function StandalonePlayerShell({
   const [accessBlockedReason, setAccessBlockedReason] = useState('');
   const [integrityError, setIntegrityError] = useState('');
   const [firstAccessBackdropFailed, setFirstAccessBackdropFailed] = useState(false);
+  const [supportQrOpen, setSupportQrOpen] = useState(false);
+  const [concurrentBlocked, setConcurrentBlocked] = useState<ConcurrentSessionRecord[] | null>(null);
+  const [sessionRetryTick, setSessionRetryTick] = useState(0);
+  const sessionIdRef = useRef<string>(getOrCreateSessionId());
   const nativeUpdaterAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
 
   useEffect(() => {
@@ -213,6 +230,17 @@ function StandalonePlayerShell({
         announcementBody: syncedConfig.announcementBody ?? '',
         announcementActive: Boolean(syncedConfig.announcementActive),
         christianThemeEnabled: Boolean(syncedConfig.christianThemeEnabled),
+        backupDnsUrls: syncedConfig.backupDnsUrls ?? '',
+        maxConcurrentScreens: syncedConfig.maxConcurrentScreens ?? 1,
+        expiryReminderDays: syncedConfig.expiryReminderDays ?? 5,
+        supportQrUrl: syncedConfig.supportQrUrl ?? '',
+        termsUrl: syncedConfig.termsUrl ?? '',
+        privacyUrl: syncedConfig.privacyUrl ?? '',
+        officialSiteUrl: syncedConfig.officialSiteUrl ?? '',
+        streamProxyEnabled: Boolean(syncedConfig.streamProxyEnabled),
+        streamTokenTtlMinutes: syncedConfig.streamTokenTtlMinutes ?? 120,
+        parentalControlEnabled: syncedConfig.parentalControlEnabled !== false,
+        pixApiBaseUrl: syncedConfig.pixApiBaseUrl ?? '',
       }
     : { ownerId: 'device', ...DEFAULT_BRANDING };
 
@@ -520,6 +548,48 @@ function StandalonePlayerShell({
       window.removeEventListener('online', onOnline);
     };
   }, [isActiveAndUnlocked, emitPresence]);
+
+  // Enforce concurrent screens limit per MAC when unlocked
+  const maxScreensAllowed = Math.max(1, Math.min(10, syncedConfig?.maxConcurrentScreens ?? 1));
+  useEffect(() => {
+    if (!isActiveAndUnlocked) {
+      setConcurrentBlocked(null);
+      return;
+    }
+    let cancelled = false;
+    const runCheck = () => {
+      void registerOrHeartbeatConcurrentSession(deviceIdentity, {
+        sessionId: sessionIdRef.current,
+        deviceModel: deviceIdentity.deviceModel || deviceEnv.deviceLabel || 'Dispositivo',
+        platform: nativeUpdaterAvailable ? 'android' : 'web',
+        activeChannel: activeChannelRef.current,
+        maxConcurrentScreens: maxScreensAllowed,
+      }).then((res) => {
+        if (cancelled) return;
+        setConcurrentBlocked(res.allowed ? null : res.activeSessions);
+      });
+    };
+    runCheck();
+    const timer = window.setInterval(runCheck, 60000);
+    const cleanup = () => {
+      void removeConcurrentSession(deviceIdentity, sessionIdRef.current);
+    };
+    window.addEventListener('pagehide', cleanup);
+    window.addEventListener('beforeunload', cleanup);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', cleanup);
+      window.removeEventListener('beforeunload', cleanup);
+    };
+  }, [
+    isActiveAndUnlocked,
+    deviceIdentity,
+    deviceEnv.deviceLabel,
+    nativeUpdaterAvailable,
+    maxScreensAllowed,
+    sessionRetryTick,
+  ]);
 
   const handleCopy = async (value: string, field: 'mac' | 'key' | 'both') => {
     try {
@@ -941,9 +1011,18 @@ function StandalonePlayerShell({
                     </p>
                   )}
                   {displaySupport && (
-                    <p className="text-[11px] text-slate-300 break-words">
-                      Suporte: {displaySupport}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
+                      <p className="text-[11px] text-slate-300 break-words">
+                        Suporte: {displaySupport}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setSupportQrOpen(true)}
+                        className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                      >
+                        Abrir QR / Termos
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1046,6 +1125,18 @@ function StandalonePlayerShell({
           </div>
         </div>
         {updateModalNode}
+        {supportQrOpen && (
+          <SupportQrModal
+            appName={displayAppName}
+            supportQrUrl={syncedConfig?.supportQrUrl}
+            supportContact={displaySupport}
+            officialSiteUrl={syncedConfig?.officialSiteUrl}
+            termsUrl={syncedConfig?.termsUrl}
+            privacyUrl={syncedConfig?.privacyUrl}
+            accentPrimary={accent.primary}
+            onClose={() => setSupportQrOpen(false)}
+          />
+        )}
         {selfPixOpen && (syncedConfig || firstAccessOffer) && (
           <ClientPixModal
             config={syncedConfig}
@@ -1121,6 +1212,17 @@ function StandalonePlayerShell({
 
             <button
               type="button"
+              onClick={() => setSupportQrOpen(true)}
+              title="Suporte via QR Code e informações legais"
+              aria-label="Suporte via QR Code e informações legais"
+              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-200 bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] hover:border-white/20 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">Suporte</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAnnouncementsTrigger((n) => n + 1)}
               title="Avisos e comunicados"
               aria-label="Avisos e comunicados"
@@ -1170,6 +1272,30 @@ function StandalonePlayerShell({
         </div>
       </header>
 
+      {(() => {
+        const reminderDays = Math.max(0, Math.min(30, syncedConfig?.expiryReminderDays ?? 5));
+        const remaining = daysUntilIso(effectiveExpiresAt);
+        if (reminderDays <= 0 || remaining < 0 || remaining > reminderDays) return null;
+        return (
+          <div className="shrink-0 bg-amber-950/75 border-b border-amber-400/35 px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+            <span>
+              {remaining === 0
+                ? 'Sua licença vence hoje!'
+                : `Sua licença vence em ${remaining} dia${remaining === 1 ? '' : 's'} (${formatIsoPtBr(effectiveExpiresAt)}).`}
+            </span>
+            {canSelfRenewPix && (
+              <button
+                type="button"
+                onClick={() => setSelfPixOpen(true)}
+                className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+              >
+                Renovar agora com PIX
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
       <main className="flex-1 min-h-0 overflow-hidden w-full px-2 sm:px-3.5 py-1.5 pb-safe px-safe flex flex-col">
         {syncedConfig?.playlistUrl ? (
           <MediaPlayerView
@@ -1190,6 +1316,7 @@ function StandalonePlayerShell({
             announcementsOpenTrigger={announcementsTrigger}
             sessionStartedAtMs={sessionStartedAtRef.current}
             onActiveChannelChange={handleActiveChannelChange}
+            onOpenSupportQr={() => setSupportQrOpen(true)}
             kioskMode
           />
         ) : (
@@ -1213,6 +1340,32 @@ function StandalonePlayerShell({
         )}
       </main>
       {updateModalNode}
+      {supportQrOpen && (
+        <SupportQrModal
+          appName={branding.appName}
+          supportQrUrl={branding.supportQrUrl}
+          supportContact={branding.supportContact}
+          officialSiteUrl={branding.officialSiteUrl}
+          termsUrl={branding.termsUrl}
+          privacyUrl={branding.privacyUrl}
+          accentPrimary={accent.primary}
+          onClose={() => setSupportQrOpen(false)}
+        />
+      )}
+      {concurrentBlocked && (
+        <ConcurrentLimitModal
+          maxScreens={maxScreensAllowed}
+          sessions={concurrentBlocked}
+          currentSessionId={sessionIdRef.current}
+          accentPrimary={accent.primary}
+          onDisconnectSession={async (sid) => {
+            await removeConcurrentSession(deviceIdentity, sid);
+            setConcurrentBlocked((prev) => (prev ? prev.filter((s) => s.sessionId !== sid) : null));
+            setSessionRetryTick((n) => n + 1);
+          }}
+          onRetry={() => setSessionRetryTick((n) => n + 1)}
+        />
+      )}
       {selfPixOpen && syncedConfig && (
         <ClientPixModal
           config={syncedConfig}
@@ -1684,6 +1837,20 @@ function AdminWorkspaceShell({ deviceIdentity }: { deviceIdentity: DeviceIdentit
               onToggleRule={workspace.toggleIpRule}
               onDeleteRule={workspace.deleteIpRule}
               onDeleteLog={workspace.deleteAccessLog}
+            />
+          )}
+
+          {section === 'enterprise' && (
+            <StreamingEnterpriseView
+              branding={workspace.branding}
+              broadcasts={workspace.broadcasts}
+              playbackErrorLogs={workspace.playbackErrorLogs}
+              onSaveSettings={workspace.saveEnterpriseSettings}
+              onSendBroadcast={workspace.sendBroadcastNotice}
+              onToggleBroadcast={workspace.toggleBroadcastActive}
+              onDeleteBroadcast={workspace.deleteBroadcastNotice}
+              onDeleteErrorLog={workspace.deletePlaybackErrorLog}
+              onClearErrorLogs={workspace.clearPlaybackErrorLogs}
             />
           )}
 

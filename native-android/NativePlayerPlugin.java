@@ -3,7 +3,9 @@ package com.veloplayer.app;
 import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -800,12 +802,46 @@ public class NativePlayerPlugin extends Plugin {
                 ? (long) presenceStartedDouble.doubleValue()
                 : 0L;
 
+        final String rawBackupUrlsJson = call.getString("backupUrlsJson", "");
+        final String backupUrlsJson = (rawBackupUrlsJson != null && rawBackupUrlsJson.length() <= 4096)
+                ? rawBackupUrlsJson
+                : "";
+        final Double startPosDouble = call.getDouble("startPositionMs", 0.0);
+        final long startPositionMs = startPosDouble != null && Double.isFinite(startPosDouble)
+                ? Math.max(0L, (long) startPosDouble.doubleValue())
+                : 0L;
+        final String rawErrorLogCommitUrl = call.getString("errorLogCommitUrl", "");
+        final String errorLogCommitUrl = rawErrorLogCommitUrl != null ? rawErrorLogCommitUrl.trim() : "";
+        final String rawErrorLogDocName = call.getString("errorLogDocName", "");
+        final String errorLogDocName = rawErrorLogDocName != null ? rawErrorLogDocName.trim() : "";
+        final String rawErrorLogFieldsJson = call.getString("errorLogFieldsJson", "");
+        final String errorLogFieldsJson = (rawErrorLogFieldsJson != null && rawErrorLogFieldsJson.length() <= 4096)
+                ? rawErrorLogFieldsJson
+                : "";
+        final String rawProgressCommitUrl = call.getString("progressCommitUrl", "");
+        final String progressCommitUrl = rawProgressCommitUrl != null ? rawProgressCommitUrl.trim() : "";
+        final String rawProgressDocName = call.getString("progressDocName", "");
+        final String progressDocName = rawProgressDocName != null ? rawProgressDocName.trim() : "";
+        final String rawProgressMetaJson = call.getString("progressMetaJson", "");
+        final String progressMetaJson = (rawProgressMetaJson != null && rawProgressMetaJson.length() <= 4096)
+                ? rawProgressMetaJson
+                : "";
+
         if (!isValidHttpUrl(rawUrl)) {
             call.reject("Apenas URLs HTTP ou HTTPS válidas podem ser abertas no player nativo.");
             return;
         }
 
         final String trimmedUrl = rawUrl.trim();
+        final String finalTitle = title != null ? title : "Reprodução";
+        final String finalGroup = group != null ? group : "";
+        final String finalEpgNow = epgNow != null ? epgNow : "";
+        final String finalEpgNowTime = epgNowTime != null ? epgNowTime : "";
+        final String finalEpgNext = epgNext != null ? epgNext : "";
+        final String finalEpgNextTime = epgNextTime != null ? epgNextTime : "";
+        final String finalPresenceCommitUrl = presenceCommitUrl != null ? presenceCommitUrl.trim() : "";
+        final String finalPresenceDocName = presenceDocName != null ? presenceDocName.trim() : "";
+
         Activity activity = getActivity();
         if (activity == null) {
             call.reject("Atividade Android indisponível no momento.");
@@ -816,21 +852,36 @@ public class NativePlayerPlugin extends Plugin {
             try {
                 Intent intent = new Intent(activity, NativePlayerActivity.class);
                 intent.putExtra(NativePlayerActivity.EXTRA_URL, trimmedUrl);
-                intent.putExtra(NativePlayerActivity.EXTRA_TITLE, title != null ? title : "Reprodução");
-                intent.putExtra(NativePlayerActivity.EXTRA_GROUP, group != null ? group : "");
-                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NOW, epgNow != null ? epgNow : "");
-                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NOW_TIME, epgNowTime != null ? epgNowTime : "");
-                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT, epgNext != null ? epgNext : "");
-                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT_TIME, epgNextTime != null ? epgNextTime : "");
+                intent.putExtra(NativePlayerActivity.EXTRA_TITLE, finalTitle);
+                intent.putExtra(NativePlayerActivity.EXTRA_GROUP, finalGroup);
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NOW, finalEpgNow);
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NOW_TIME, finalEpgNowTime);
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT, finalEpgNext);
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT_TIME, finalEpgNextTime);
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_PROGRESS, epgProgress);
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_SCHEDULE_JSON, epgScheduleJson);
                 intent.putExtra(NativePlayerActivity.EXTRA_IS_LIVE, isLive);
                 intent.putExtra(NativePlayerActivity.EXTRA_COVER_FIT, coverFit);
-                if (presenceCommitUrl != null && !presenceCommitUrl.trim().isEmpty()
-                        && presenceDocName != null && !presenceDocName.trim().isEmpty()) {
-                    intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_COMMIT_URL, presenceCommitUrl.trim());
-                    intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_DOC_NAME, presenceDocName.trim());
+                if (!finalPresenceCommitUrl.isEmpty() && !finalPresenceDocName.isEmpty()) {
+                    intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_COMMIT_URL, finalPresenceCommitUrl);
+                    intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_DOC_NAME, finalPresenceDocName);
                     intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_SESSION_START_MS, presenceStartedMs);
+                }
+                if (!backupUrlsJson.isEmpty()) {
+                    intent.putExtra(NativePlayerActivity.EXTRA_BACKUP_URLS_JSON, backupUrlsJson);
+                }
+                if (startPositionMs > 0L) {
+                    intent.putExtra(NativePlayerActivity.EXTRA_START_POSITION_MS, startPositionMs);
+                }
+                if (!errorLogCommitUrl.isEmpty() && !errorLogDocName.isEmpty() && !errorLogFieldsJson.isEmpty()) {
+                    intent.putExtra(NativePlayerActivity.EXTRA_ERROR_LOG_COMMIT_URL, errorLogCommitUrl);
+                    intent.putExtra(NativePlayerActivity.EXTRA_ERROR_LOG_DOC_NAME, errorLogDocName);
+                    intent.putExtra(NativePlayerActivity.EXTRA_ERROR_LOG_FIELDS_JSON, errorLogFieldsJson);
+                }
+                if (!progressCommitUrl.isEmpty() && !progressDocName.isEmpty() && !progressMetaJson.isEmpty()) {
+                    intent.putExtra(NativePlayerActivity.EXTRA_PROGRESS_COMMIT_URL, progressCommitUrl);
+                    intent.putExtra(NativePlayerActivity.EXTRA_PROGRESS_DOC_NAME, progressDocName);
+                    intent.putExtra(NativePlayerActivity.EXTRA_PROGRESS_META_JSON, progressMetaJson);
                 }
                 activity.startActivity(intent);
 
@@ -841,5 +892,35 @@ public class NativePlayerPlugin extends Plugin {
                 call.reject("Não foi possível abrir o player nativo: " + ex.getMessage());
             }
         });
+    }
+
+    @PluginMethod
+    public void consumeLastPlaybackProgress(PluginCall call) {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences("veloplayer_progress", Context.MODE_PRIVATE);
+            boolean hasProgress = prefs.getBoolean("hasProgress", false);
+            JSObject result = new JSObject();
+            if (!hasProgress) {
+                result.put("hasProgress", false);
+                call.resolve(result);
+                return;
+            }
+            String url = prefs.getString("url", "");
+            String title = prefs.getString("title", "");
+            long positionMs = prefs.getLong("positionMs", 0L);
+            long durationMs = prefs.getLong("durationMs", 0L);
+            prefs.edit().clear().apply();
+
+            result.put("hasProgress", url != null && !url.isEmpty() && durationMs > 0L && positionMs > 0L);
+            result.put("url", url != null ? url : "");
+            result.put("title", title != null ? title : "");
+            result.put("positionMs", positionMs);
+            result.put("durationMs", durationMs);
+            call.resolve(result);
+        } catch (Exception ex) {
+            JSObject fallback = new JSObject();
+            fallback.put("hasProgress", false);
+            call.resolve(fallback);
+        }
     }
 }

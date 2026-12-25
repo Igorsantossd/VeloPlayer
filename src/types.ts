@@ -15,6 +15,7 @@ export type NavSection =
   | 'servers'
   | 'playlists'
   | 'branding'
+  | 'enterprise'
   | 'updates';
 
 export type LayoutTheme = 'hub' | 'classic' | 'compact';
@@ -50,6 +51,16 @@ export interface WorkspaceBranding {
   pixMonthlyDays?: number;
   pixApiBaseUrl?: string;
   christianThemeEnabled?: boolean;
+  backupDnsUrls?: string;
+  maxConcurrentScreens?: number;
+  expiryReminderDays?: number;
+  supportQrUrl?: string;
+  termsUrl?: string;
+  privacyUrl?: string;
+  officialSiteUrl?: string;
+  streamProxyEnabled?: boolean;
+  streamTokenTtlMinutes?: number;
+  parentalControlEnabled?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -126,6 +137,16 @@ export interface DeviceConfigRecord {
   pixMonthlyDays?: number;
   pixApiBaseUrl?: string;
   christianThemeEnabled?: boolean;
+  backupDnsUrls?: string;
+  maxConcurrentScreens?: number;
+  expiryReminderDays?: number;
+  supportQrUrl?: string;
+  termsUrl?: string;
+  privacyUrl?: string;
+  officialSiteUrl?: string;
+  streamProxyEnabled?: boolean;
+  streamTokenTtlMinutes?: number;
+  parentalControlEnabled?: boolean;
   updatedAt?: Timestamp;
 }
 
@@ -343,6 +364,74 @@ export interface ResellerMemberRecord {
   updatedAt?: Timestamp;
 }
 
+export type BroadcastCategory = 'notice' | 'maintenance' | 'news' | 'billing';
+
+export interface BroadcastNoticeRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  body: string;
+  category: BroadcastCategory;
+  active: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+  createdAtMs?: number;
+}
+
+export interface ViewerProfileRecord {
+  id: string;
+  name: string;
+  avatarColor: AccentKey;
+  isKids: boolean;
+  pinProtected: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface DeviceSettingsRecord {
+  ownerId: string;
+  parentalPinHash: string;
+  updatedAt?: Timestamp;
+}
+
+export interface WatchProgressRecord {
+  id: string;
+  itemKey: string;
+  title: string;
+  url: string;
+  group: string;
+  logo: string;
+  section: MediaSection;
+  positionSec: number;
+  durationSec: number;
+  percent: number;
+  updatedAtMs: number;
+}
+
+export interface ConcurrentSessionRecord {
+  id: string;
+  sessionId: string;
+  deviceModel: string;
+  platform: 'android' | 'web';
+  activeChannel: string;
+  lastSeenAtMs: number;
+}
+
+export interface PlaybackErrorLogRecord {
+  id: string;
+  ownerId: string;
+  macAddress: string;
+  channelTitle: string;
+  streamHost: string;
+  errorCode: string;
+  errorMessage: string;
+  platform: 'android' | 'web';
+  appVersion: string;
+  deviceModel: string;
+  createdAt?: Timestamp;
+  createdAtMs?: number;
+}
+
 export type MediaSection = 'live' | 'movies' | 'series';
 
 export interface PlaylistItem {
@@ -412,6 +501,15 @@ export const SCHEMA_LIMITS = {
   RESELLER_CONTACT_MAX: 120,
   RESELLER_PLAN_NAME_MAX: 80,
   RESELLER_USERNAME_MAX: 48,
+  BACKUP_DNS_URLS_MAX: 600,
+  LEGAL_URL_MAX: 500,
+  PROFILE_NAME_MAX: 40,
+  ITEM_KEY_MAX: 300,
+  ERROR_CODE_MAX: 64,
+  ERROR_MSG_MAX: 240,
+  STREAM_HOST_MAX: 160,
+  DEVICE_MODEL_MAX: 80,
+  SESSION_ID_MAX: 64,
 } as const;
 
 export const SCHEMA_PATTERNS = {
@@ -535,4 +633,14 @@ export const DEFAULT_BRANDING: Omit<WorkspaceBranding, 'ownerId'> = {
   updateMandatory: false,
   updateActive: false,
   christianThemeEnabled: false,
+  backupDnsUrls: '',
+  maxConcurrentScreens: 1,
+  expiryReminderDays: 5,
+  supportQrUrl: '',
+  termsUrl: '',
+  privacyUrl: '',
+  officialSiteUrl: '',
+  streamProxyEnabled: false,
+  streamTokenTtlMinutes: 120,
+  parentalControlEnabled: true,
 };

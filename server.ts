@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -41,12 +43,16 @@ const FIREBASE_CONFIG = loadFirebaseConfig();
 const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
 const RECEIPT_SIGNING_SECRET =
   (process.env.PIX_RECEIPT_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const STREAM_TOKEN_SECRET =
+  (process.env.STREAM_TOKEN_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 
 // In-memory server vault mapping admin UID -> Mercado Pago Access Token (never persisted to disk or sent to clients)
 const ownerTokenVault = new Map<string, { accessToken: string; updatedAtMs: number }>();
 let defaultOfferOwnerId = (process.env.PIX_OWNER_ID || '').trim();
 const clientPixRateLimit = new Map<string, number[]>();
+const streamTokenRateLimit = new Map<string, number[]>();
 const ALLOWED_CLIENT_MONTHS = new Set([1, 2, 3, 6, 12]);
+const MAX_PLAYLIST_PROXY_BYTES = 2 * 1024 * 1024;
 
 function setVaultToken(ownerId: string, token: string, enabled: boolean): void {
   if (!ownerId) return;
@@ -156,6 +162,8 @@ interface FirestoreDeviceConfigView {
   pixPlanTitle: string;
   pixMonthlyPriceCents: number;
   pixMonthlyDays: number;
+  streamProxyEnabled: boolean;
+  streamTokenTtlMinutes: number;
 }
 
 async function fetchPublicDeviceConfig(lookupHash: string): Promise<FirestoreDeviceConfigView | null> {
@@ -191,6 +199,8 @@ async function fetchPublicDeviceConfig(lookupHash: string): Promise<FirestoreDev
     pixPlanTitle: str('pixPlanTitle', 'Pacote Mensal'),
     pixMonthlyPriceCents: num('pixMonthlyPriceCents', 3000),
     pixMonthlyDays: num('pixMonthlyDays', 30),
+    streamProxyEnabled: bool('streamProxyEnabled'),
+    streamTokenTtlMinutes: Math.max(10, Math.min(720, num('streamTokenTtlMinutes', 120))),
   };
 }
 
@@ -324,6 +334,181 @@ async function writePendingClientPixRequestToFirestore(
 function signClientReceipt(lookupHash: string, mpPaymentId: string, newExpiresAt: string): string {
   const payload = `${lookupHash}|${mpPaymentId}|${newExpiresAt}`;
   return crypto.createHmac('sha256', RECEIPT_SIGNING_SECRET).update(payload).digest('hex');
+}
+
+function isBlockedIpAddress(ip: string): boolean {
+  const clean = ip.trim().toLowerCase();
+  if (!clean) return true;
+  const version = net.isIP(clean);
+  if (version === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
+    if (clean.startsWith('::ffff:')) {
+      const mapped = clean.slice('::ffff:'.length);
+      if (net.isIP(mapped) === 4) return isBlockedIpAddress(mapped);
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafePublicUrl(rawUrl: string): Promise<URL | null> {
+  if (!rawUrl || rawUrl.length > 2000) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const hostname = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname === 'metadata.google.internal'
+  ) {
+    return null;
+  }
+  if (net.isIP(hostname) !== 0) {
+    return isBlockedIpAddress(hostname) ? null : parsed;
+  }
+  try {
+    const resolved = await dns.lookup(hostname, { all: true, verbatim: true });
+    if (!resolved.length) return null;
+    for (const entry of resolved) {
+      if (isBlockedIpAddress(entry.address)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function safeFetchWithRedirects(
+  rawUrl: string,
+  options: { method: 'GET' | 'HEAD'; headers?: Record<string, string>; timeoutMs?: number },
+  maxRedirects = 5,
+): Promise<{ response: globalThis.Response; finalUrl: string }> {
+  let currentUrl = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const safeUrl = await assertSafePublicUrl(currentUrl);
+    if (!safeUrl) {
+      throw new Error('BLOCKED_URL');
+    }
+    const resp = await fetch(safeUrl.toString(), {
+      method: options.method,
+      headers: options.headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(options.timeoutMs ?? 12000),
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      if (!location || hop === maxRedirects) {
+        return { response: resp, finalUrl: safeUrl.toString() };
+      }
+      currentUrl = new URL(location, safeUrl).toString();
+      continue;
+    }
+    return { response: resp, finalUrl: safeUrl.toString() };
+  }
+  throw new Error('TOO_MANY_REDIRECTS');
+}
+
+interface StreamTokenPayload {
+  h: string;
+  u: string;
+  e: number;
+}
+
+function signStreamToken(lookupHash: string, targetUrl: string, expMs: number): string {
+  const payloadJson = JSON.stringify({ h: lookupHash, u: targetUrl, e: expMs } satisfies StreamTokenPayload);
+  const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', STREAM_TOKEN_SECRET).update(payloadB64).digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+function verifyStreamToken(token: string): StreamTokenPayload | null {
+  if (!token || token.length > 4096) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+  const expected = crypto.createHmac('sha256', STREAM_TOKEN_SECRET).update(payloadB64).digest('base64url');
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(sigB64, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Partial<StreamTokenPayload>;
+    if (typeof parsed.h !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.h)) return null;
+    if (typeof parsed.u !== 'string' || !/^https?:\/\//i.test(parsed.u)) return null;
+    if (typeof parsed.e !== 'number' || !Number.isFinite(parsed.e) || parsed.e <= Date.now()) return null;
+    return { h: parsed.h, u: parsed.u, e: parsed.e };
+  } catch {
+    return null;
+  }
+}
+
+function checkStreamTokenRateLimit(lookupHash: string): boolean {
+  const now = Date.now();
+  const windowMs = 60 * 1000;
+  const recent = (streamTokenRateLimit.get(lookupHash) ?? []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 60) {
+    streamTokenRateLimit.set(lookupHash, recent);
+    return false;
+  }
+  recent.push(now);
+  if (streamTokenRateLimit.size >= 2000 && !streamTokenRateLimit.has(lookupHash)) {
+    const oldest = streamTokenRateLimit.keys().next().value;
+    if (oldest) streamTokenRateLimit.delete(oldest);
+  }
+  streamTokenRateLimit.set(lookupHash, recent);
+  return true;
+}
+
+function rewriteHlsPlaylistWithSignedProxy(
+  playlistText: string,
+  baseUrl: string,
+  lookupHash: string,
+  expMs: number,
+  proxyBasePath: string,
+): string {
+  const resolveSigned = (rawRef: string): string => {
+    try {
+      const abs = new URL(rawRef, baseUrl).toString();
+      if (!/^https?:\/\//i.test(abs)) return rawRef;
+      const tok = signStreamToken(lookupHash, abs, expMs);
+      return `${proxyBasePath}?token=${encodeURIComponent(tok)}`;
+    } catch {
+      return rawRef;
+    }
+  };
+  return playlistText
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/gi, (_match, uri: string) => {
+          return `URI="${resolveSigned(uri)}"`;
+        });
+      }
+      return resolveSigned(trimmed);
+    })
+    .join('\n');
 }
 
 interface JwkKey {
@@ -610,8 +795,18 @@ async function startServer(): Promise<void> {
     next();
   });
 
+  app.use('/api/stream', (req, res, next) => {
+    applyApiCors(req, res, req.path === '/test-url');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use('/api', (req, res, next) => {
-    if (!req.path.startsWith('/client/pix')) {
+    if (!req.path.startsWith('/client/pix') && !req.path.startsWith('/stream')) {
       applyApiCors(req, res, true);
       res.setHeader('Cache-Control', 'no-store');
       if (req.method === 'OPTIONS') {
@@ -620,6 +815,10 @@ async function startServer(): Promise<void> {
       }
     }
     next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'veloplayer-api', timestamp: new Date().toISOString() });
   });
 
   // Register authenticated admin's Mercado Pago token in server RAM vault so client APKs can self-renew securely
@@ -1257,6 +1456,205 @@ async function startServer(): Promise<void> {
       }
     }
     res.json({ paymentIds: ids });
+  });
+
+  // Issue a short-lived signed stream proxy token when enabled for the device
+  app.post('/api/stream/token', async (req, res) => {
+    const rawMac = typeof req.body?.macAddress === 'string' ? req.body.macAddress.trim().toUpperCase() : '';
+    const rawKey = typeof req.body?.deviceKey === 'string' ? req.body.deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '') : '';
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(rawMac) || rawKey.length < 4 || rawKey.length > 20) {
+      res.status(400).json({ error: 'Identificação do dispositivo inválida.' });
+      return;
+    }
+    const safeTarget = await assertSafePublicUrl(rawUrl);
+    if (!safeTarget) {
+      res.status(400).json({ error: 'URL de transmissão inválida ou não permitida.' });
+      return;
+    }
+
+    const lookupHash = computeLookupHashServer(rawMac, rawKey);
+    if (!checkStreamTokenRateLimit(lookupHash)) {
+      res.status(429).json({ error: 'Muitas solicitações de token. Aguarde alguns segundos.' });
+      return;
+    }
+
+    const deviceConfig = await fetchPublicDeviceConfig(lookupHash);
+    if (!deviceConfig || !deviceConfig.ownerId) {
+      res.status(404).json({ error: 'Dispositivo não encontrado.' });
+      return;
+    }
+    if (deviceConfig.status === 'suspended') {
+      res.status(403).json({ error: 'Dispositivo suspenso.' });
+      return;
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (deviceConfig.expiresAt && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(deviceConfig.expiresAt) && deviceConfig.expiresAt < todayIso) {
+      res.status(403).json({ error: 'Licença expirada.' });
+      return;
+    }
+    if (!deviceConfig.streamProxyEnabled) {
+      res.json({ enabled: false, proxyUrl: '' });
+      return;
+    }
+
+    const ttlMinutes = Math.max(10, Math.min(720, deviceConfig.streamTokenTtlMinutes || 120));
+    const ttlSeconds = ttlMinutes * 60;
+    const expMs = Date.now() + ttlSeconds * 1000;
+    const streamToken = signStreamToken(lookupHash, safeTarget.toString(), expMs);
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const base = host ? `${proto}://${host}` : '';
+    const proxyUrl = `${base}/api/stream/proxy?token=${encodeURIComponent(streamToken)}`;
+
+    res.json({
+      enabled: true,
+      streamToken,
+      proxyUrl,
+      expiresAtIso: new Date(expMs).toISOString(),
+      ttlSeconds,
+    });
+  });
+
+  // SSRF-guarded HLS & video proxy using short-lived signed tokens
+  app.get('/api/stream/proxy', async (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const verified = verifyStreamToken(token);
+    if (!verified) {
+      res.status(403).json({ error: 'Token de reprodução inválido ou expirado.' });
+      return;
+    }
+
+    try {
+      const forwardHeaders: Record<string, string> = {
+        'User-Agent': 'VeloPlayer/1.0 (Android TV)',
+      };
+      if (typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range.trim())) {
+        forwardHeaders.Range = req.headers.range.trim();
+      }
+      const { response: upstream, finalUrl } = await safeFetchWithRedirects(verified.u, {
+        method: 'GET',
+        headers: forwardHeaders,
+        timeoutMs: 15000,
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).end();
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const isM3u8 =
+        contentType.includes('mpegurl') ||
+        contentType.includes('m3u8') ||
+        /\.m3u8(\?|$)/i.test(finalUrl);
+
+      if (isM3u8) {
+        const text = await upstream.text();
+        if (text.length > MAX_PLAYLIST_PROXY_BYTES) {
+          res.status(502).json({ error: 'Lista de transmissão excede o limite permitido.' });
+          return;
+        }
+        const rewritten = rewriteHlsPlaylistWithSignedProxy(
+          text,
+          finalUrl,
+          verified.h,
+          verified.e,
+          '/api/stream/proxy',
+        );
+        res.status(200);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(rewritten);
+        return;
+      }
+
+      res.status(upstream.status);
+      if (contentType) res.setHeader('Content-Type', contentType);
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      res.setHeader('Cache-Control', 'no-store');
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      req.on('close', () => {
+        void reader.cancel().catch(() => {});
+      });
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) res.write(Buffer.from(value));
+      }
+      res.end();
+    } catch (err) {
+      if (err instanceof Error && err.message === 'BLOCKED_URL') {
+        res.status(403).json({ error: 'Destino de stream não permitido.' });
+        return;
+      }
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Falha ao conectar ao servidor de transmissão.' });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  // Admin diagnostic probe to test DNS / M3U / Stream reachability and latency
+  app.post('/api/stream/test-url', requireVerifiedAdmin, async (req: AuthedRequest, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const safeUrl = await assertSafePublicUrl(rawUrl);
+    if (!safeUrl) {
+      res.status(400).json({ ok: false, status: 0, latencyMs: 0, contentType: '', error: 'URL inválida ou endereço privado bloqueado.' });
+      return;
+    }
+
+    const started = Date.now();
+    try {
+      let result = await safeFetchWithRedirects(safeUrl.toString(), {
+        method: 'HEAD',
+        headers: { 'User-Agent': 'VeloPlayer-HealthCheck/1.0' },
+        timeoutMs: 8000,
+      });
+      if (result.response.status === 405 || result.response.status === 403 || result.response.status === 400) {
+        result = await safeFetchWithRedirects(safeUrl.toString(), {
+          method: 'GET',
+          headers: { 'User-Agent': 'VeloPlayer-HealthCheck/1.0', Range: 'bytes=0-1023' },
+          timeoutMs: 8000,
+        });
+      }
+      const latencyMs = Math.max(1, Date.now() - started);
+      const contentType = (result.response.headers.get('content-type') || '').slice(0, 120);
+      const ok = result.response.status >= 200 && result.response.status < 400;
+      res.json({
+        ok,
+        status: result.response.status,
+        latencyMs,
+        contentType,
+        finalHost: (() => {
+          try {
+            return new URL(result.finalUrl).host;
+          } catch {
+            return '';
+          }
+        })(),
+      });
+    } catch (err) {
+      const latencyMs = Math.max(1, Date.now() - started);
+      const msg =
+        err instanceof Error && err.message === 'BLOCKED_URL'
+          ? 'Redirecionamento para endereço privado bloqueado.'
+          : 'Servidor não respondeu ou tempo esgotado.';
+      res.status(200).json({ ok: false, status: 0, latencyMs, contentType: '', error: msg });
+    }
   });
 
   if (!IS_PROD) {

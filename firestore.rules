@@ -83,6 +83,9 @@ service cloud.firestore {
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
           'christianThemeEnabled',
+          'backupDnsUrls', 'maxConcurrentScreens', 'expiryReminderDays',
+          'supportQrUrl', 'termsUrl', 'privacyUrl', 'officialSiteUrl',
+          'streamProxyEnabled', 'streamTokenTtlMinutes', 'parentalControlEnabled',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
@@ -110,6 +113,16 @@ service cloud.firestore {
         && (!('updateMandatory' in data) || data.updateMandatory is bool)
         && (!('updateActive' in data) || data.updateActive is bool)
         && (!('christianThemeEnabled' in data) || data.christianThemeEnabled is bool)
+        && (!('backupDnsUrls' in data) || (data.backupDnsUrls is string && data.backupDnsUrls.size() <= 600))
+        && (!('maxConcurrentScreens' in data) || (data.maxConcurrentScreens is int && data.maxConcurrentScreens >= 1 && data.maxConcurrentScreens <= 10))
+        && (!('expiryReminderDays' in data) || (data.expiryReminderDays is int && data.expiryReminderDays >= 0 && data.expiryReminderDays <= 30))
+        && (!('supportQrUrl' in data) || isOptionalHttpsUrl(data.supportQrUrl, 500))
+        && (!('termsUrl' in data) || isOptionalHttpsUrl(data.termsUrl, 500))
+        && (!('privacyUrl' in data) || isOptionalHttpsUrl(data.privacyUrl, 500))
+        && (!('officialSiteUrl' in data) || isOptionalHttpsUrl(data.officialSiteUrl, 500))
+        && (!('streamProxyEnabled' in data) || data.streamProxyEnabled is bool)
+        && (!('streamTokenTtlMinutes' in data) || (data.streamTokenTtlMinutes is int && data.streamTokenTtlMinutes >= 10 && data.streamTokenTtlMinutes <= 720))
+        && (!('parentalControlEnabled' in data) || data.parentalControlEnabled is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -191,6 +204,9 @@ service cloud.firestore {
           'updateNotes', 'updateMandatory', 'updateActive',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays', 'pixApiBaseUrl',
           'christianThemeEnabled',
+          'backupDnsUrls', 'maxConcurrentScreens', 'expiryReminderDays',
+          'supportQrUrl', 'termsUrl', 'privacyUrl', 'officialSiteUrl',
+          'streamProxyEnabled', 'streamTokenTtlMinutes', 'parentalControlEnabled',
           'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
@@ -227,6 +243,16 @@ service cloud.firestore {
         && (!('pixMonthlyDays' in data) || (data.pixMonthlyDays is int && data.pixMonthlyDays >= 1 && data.pixMonthlyDays <= 3650))
         && (!('pixApiBaseUrl' in data) || isOptionalHttpsUrl(data.pixApiBaseUrl, 300))
         && (!('christianThemeEnabled' in data) || data.christianThemeEnabled is bool)
+        && (!('backupDnsUrls' in data) || (data.backupDnsUrls is string && data.backupDnsUrls.size() <= 600))
+        && (!('maxConcurrentScreens' in data) || (data.maxConcurrentScreens is int && data.maxConcurrentScreens >= 1 && data.maxConcurrentScreens <= 10))
+        && (!('expiryReminderDays' in data) || (data.expiryReminderDays is int && data.expiryReminderDays >= 0 && data.expiryReminderDays <= 30))
+        && (!('supportQrUrl' in data) || isOptionalHttpsUrl(data.supportQrUrl, 500))
+        && (!('termsUrl' in data) || isOptionalHttpsUrl(data.termsUrl, 500))
+        && (!('privacyUrl' in data) || isOptionalHttpsUrl(data.privacyUrl, 500))
+        && (!('officialSiteUrl' in data) || isOptionalHttpsUrl(data.officialSiteUrl, 500))
+        && (!('streamProxyEnabled' in data) || data.streamProxyEnabled is bool)
+        && (!('streamTokenTtlMinutes' in data) || (data.streamTokenTtlMinutes is int && data.streamTokenTtlMinutes >= 10 && data.streamTokenTtlMinutes <= 720))
+        && (!('parentalControlEnabled' in data) || data.parentalControlEnabled is bool)
         && data.updatedAt is timestamp;
     }
 
@@ -267,6 +293,9 @@ service cloud.firestore {
           'updateNotes', 'updateMandatory', 'updateActive',
           'pixEnabled', 'pixPlanTitle', 'pixMonthlyPriceCents', 'pixMonthlyDays', 'pixApiBaseUrl',
           'christianThemeEnabled',
+          'backupDnsUrls', 'maxConcurrentScreens', 'expiryReminderDays',
+          'supportQrUrl', 'termsUrl', 'privacyUrl', 'officialSiteUrl',
+          'streamProxyEnabled', 'streamTokenTtlMinutes', 'parentalControlEnabled',
           'updatedAt'
         ])
         && (
@@ -494,6 +523,9 @@ service cloud.firestore {
           'latestVersionCode', 'latestVersionName', 'apkDownloadUrl',
           'updateNotes', 'updateMandatory', 'updateActive',
           'christianThemeEnabled',
+          'backupDnsUrls', 'maxConcurrentScreens', 'expiryReminderDays',
+          'supportQrUrl', 'termsUrl', 'privacyUrl', 'officialSiteUrl',
+          'streamProxyEnabled', 'streamTokenTtlMinutes', 'parentalControlEnabled',
           'updatedAt'
         ]);
       allow delete: if isValidId(ownerId) && isOwner(ownerId);
@@ -840,6 +872,28 @@ service cloud.firestore {
             )
           );
         allow delete: if isValidId(ownerId) && isValidId(resellerId) && isOwner(ownerId);
+      }
+
+      match /broadcasts/{broadcastId} {
+        allow get: if isValidId(ownerId) && isValidId(broadcastId) && isOwner(ownerId);
+        allow list: if isOwner(ownerId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(ownerId)
+          && isValidId(broadcastId)
+          && isOwner(ownerId)
+          && isValidBroadcastNotice(incoming(), ownerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerId)
+          && isValidId(broadcastId)
+          && isOwner(ownerId)
+          && isValidBroadcastNotice(incoming(), ownerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'body', 'category', 'active', 'updatedAt'
+          ]);
+        allow delete: if isValidId(ownerId) && isValidId(broadcastId) && isOwner(ownerId);
       }
     }
 
@@ -1206,6 +1260,193 @@ service cloud.firestore {
           'username', 'email', 'active', 'updatedAt'
         ]);
       allow delete: if isValidId(resellerUid) && isOwner(existing().ownerId);
+    }
+
+    function isValidBroadcastNotice(data, ownerId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'body', 'category', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'body', 'category', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 600
+        && data.category in ['notice', 'maintenance', 'news', 'billing']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSettings(data) {
+      return data.keys().hasAll(['ownerId', 'parentalPinHash', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'parentalPinHash', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.parentalPinHash is string
+        && (data.parentalPinHash == '' || (data.parentalPinHash.size() == 64 && data.parentalPinHash.matches('^[0-9a-f]{64}$')))
+        && data.updatedAt is timestamp;
+    }
+
+    match /deviceSettings/{lookupHash} {
+      allow get: if isValidHash(lookupHash);
+      allow list: if false;
+      allow create: if isValidHash(lookupHash)
+        && isValidDeviceSettings(incoming())
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && incoming().ownerId == get(/databases/$(database)/documents/deviceConfigs/$(lookupHash)).data.ownerId;
+      allow update: if isValidHash(lookupHash)
+        && isValidDeviceSettings(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['parentalPinHash', 'updatedAt']);
+      allow delete: if isValidHash(lookupHash) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidViewerProfile(data) {
+      return data.keys().hasAll(['name', 'avatarColor', 'isKids', 'pinProtected', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'avatarColor', 'isKids', 'pinProtected', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.avatarColor in ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate']
+        && data.isKids is bool
+        && data.pinProtected is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /deviceProfiles/{lookupHash}/profiles/{profileId} {
+      allow get: if isValidHash(lookupHash) && isValidId(profileId)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow list: if isValidHash(lookupHash)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow create: if isValidHash(lookupHash) && isValidId(profileId)
+        && isValidViewerProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow update: if isValidHash(lookupHash) && isValidId(profileId)
+        && isValidViewerProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'avatarColor', 'isKids', 'pinProtected', 'updatedAt'
+        ]);
+      allow delete: if isValidHash(lookupHash) && isValidId(profileId)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+    }
+
+    function isValidWatchProgress(data) {
+      return data.keys().hasAll([
+          'itemKey', 'title', 'url', 'group', 'logo', 'section',
+          'positionSec', 'durationSec', 'percent', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'itemKey', 'title', 'url', 'group', 'logo', 'section',
+          'positionSec', 'durationSec', 'percent', 'updatedAt'
+        ])
+        && data.itemKey is string && data.itemKey.size() >= 1 && data.itemKey.size() <= 300
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && isStrictHttpUrl(data.url, 8, 600)
+        && data.group is string && data.group.size() <= 80
+        && isOptionalHttpUrl(data.logo, 500)
+        && data.section in ['live', 'movies', 'series']
+        && data.positionSec is int && data.positionSec >= 0 && data.positionSec <= 86400
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400
+        && data.percent is int && data.percent >= 0 && data.percent <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    match /deviceProgress/{lookupHash}/items/{itemHash} {
+      allow get: if isValidHash(lookupHash) && isValidHash(itemHash)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow list: if isValidHash(lookupHash)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow create: if isValidHash(lookupHash) && isValidHash(itemHash)
+        && isValidWatchProgress(incoming())
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow update: if isValidHash(lookupHash) && isValidHash(itemHash)
+        && isValidWatchProgress(incoming())
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'itemKey', 'title', 'url', 'group', 'logo', 'section',
+          'positionSec', 'durationSec', 'percent', 'updatedAt'
+        ]);
+      allow delete: if isValidHash(lookupHash) && isValidHash(itemHash)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+    }
+
+    function isValidConcurrentSession(data) {
+      return data.keys().hasAll([
+          'sessionId', 'deviceModel', 'platform', 'activeChannel', 'lastSeenAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'deviceModel', 'platform', 'activeChannel', 'lastSeenAt'
+        ])
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64
+        && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.deviceModel is string && data.deviceModel.size() <= 80
+        && data.platform in ['android', 'web']
+        && data.activeChannel is string && data.activeChannel.size() <= 120
+        && data.lastSeenAt is timestamp;
+    }
+
+    match /deviceSessions/{lookupHash}/sessions/{sessionId} {
+      allow get: if isValidHash(lookupHash) && isValidId(sessionId)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow list: if isValidHash(lookupHash)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow create: if isValidHash(lookupHash) && isValidId(sessionId)
+        && isValidConcurrentSession(incoming())
+        && incoming().sessionId == sessionId
+        && incoming().lastSeenAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+      allow update: if isValidHash(lookupHash) && isValidId(sessionId)
+        && isValidConcurrentSession(incoming())
+        && incoming().sessionId == existing().sessionId
+        && incoming().lastSeenAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'deviceModel', 'platform', 'activeChannel', 'lastSeenAt'
+        ]);
+      allow delete: if isValidHash(lookupHash) && isValidId(sessionId)
+        && exists(/databases/$(database)/documents/deviceConfigs/$(lookupHash));
+    }
+
+    function isValidPlaybackErrorLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'macAddress', 'channelTitle', 'streamHost',
+          'errorCode', 'errorMessage', 'platform', 'appVersion', 'deviceModel', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'macAddress', 'channelTitle', 'streamHost',
+          'errorCode', 'errorMessage', 'platform', 'appVersion', 'deviceModel', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.macAddress is string && data.macAddress.size() == 17
+        && data.macAddress.matches('^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
+        && data.channelTitle is string && data.channelTitle.size() <= 140
+        && data.streamHost is string && data.streamHost.size() <= 160
+        && data.errorCode is string && data.errorCode.size() <= 64
+        && data.errorMessage is string && data.errorMessage.size() <= 240
+        && data.platform in ['android', 'web']
+        && data.appVersion is string && data.appVersion.size() <= 32
+        && data.deviceModel is string && data.deviceModel.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    match /playbackErrorLogs/{logId} {
+      allow get: if isValidId(logId) && isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(logId)
+        && isValidPlaybackErrorLog(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/publicPixOffers/$(incoming().ownerId));
+      allow update: if false;
+      allow delete: if isValidId(logId) && isVerified() && existing().ownerId == request.auth.uid;
     }
   }
 }

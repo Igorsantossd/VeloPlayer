@@ -2,6 +2,7 @@ package com.veloplayer.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -25,6 +26,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -32,10 +34,13 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
@@ -87,6 +92,15 @@ public class NativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_PRESENCE_COMMIT_URL = "veloplayer_extra_presence_commit_url";
     public static final String EXTRA_PRESENCE_DOC_NAME = "veloplayer_extra_presence_doc_name";
     public static final String EXTRA_PRESENCE_SESSION_START_MS = "veloplayer_extra_presence_session_start_ms";
+    public static final String EXTRA_BACKUP_URLS_JSON = "veloplayer_extra_backup_urls_json";
+    public static final String EXTRA_START_POSITION_MS = "veloplayer_extra_start_position_ms";
+    public static final String EXTRA_ERROR_LOG_COMMIT_URL = "veloplayer_extra_error_log_commit_url";
+    public static final String EXTRA_ERROR_LOG_DOC_NAME = "veloplayer_extra_error_log_doc_name";
+    public static final String EXTRA_ERROR_LOG_FIELDS_JSON = "veloplayer_extra_error_log_fields_json";
+    public static final String EXTRA_PROGRESS_COMMIT_URL = "veloplayer_extra_progress_commit_url";
+    public static final String EXTRA_PROGRESS_DOC_NAME = "veloplayer_extra_progress_doc_name";
+    public static final String EXTRA_PROGRESS_META_JSON = "veloplayer_extra_progress_meta_json";
+    private static final String PROGRESS_PREFS_NAME = "veloplayer_progress";
     private static final long PRESENCE_INTERVAL_MS = 45000L;
     private static final long EPG_TICK_INTERVAL_MS = 5000L;
 
@@ -121,6 +135,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private ExoPlayer player;
+    private DefaultTrackSelector trackSelector;
     private PlayerView playerView;
     private LinearLayout topBar;
     private LinearLayout bottomHudContainer;
@@ -141,6 +156,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     private TextView vodTimeView;
     private Button playPauseButton;
     private Button muteButton;
+    private Button tracksButton;
     private Button resizeButton;
     private Button retryButton;
 
@@ -198,6 +214,16 @@ public class NativePlayerActivity extends AppCompatActivity {
     private String presenceCommitUrl = "";
     private String presenceDocName = "";
     private long presenceSessionStartMs = 0L;
+    private String backupUrlsJson = "";
+    private long initialStartPositionMs = 0L;
+    private boolean initialSeekApplied = false;
+    private String errorLogCommitUrl = "";
+    private String errorLogDocName = "";
+    private String errorLogFieldsJson = "";
+    private boolean errorLogSent = false;
+    private String progressCommitUrl = "";
+    private String progressDocName = "";
+    private String progressMetaJson = "";
     private static final ExecutorService PRESENCE_EXECUTOR = Executors.newSingleThreadExecutor();
     private final Runnable presenceTickRunnable = new Runnable() {
         @Override
@@ -261,10 +287,35 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (presenceSessionStartMs <= 0L) {
             presenceSessionStartMs = System.currentTimeMillis();
         }
+        backupUrlsJson = intent != null && intent.getStringExtra(EXTRA_BACKUP_URLS_JSON) != null
+                ? intent.getStringExtra(EXTRA_BACKUP_URLS_JSON).trim()
+                : "";
+        initialStartPositionMs = intent != null
+                ? Math.max(0L, intent.getLongExtra(EXTRA_START_POSITION_MS, 0L))
+                : 0L;
+        savedPositionMs = (!streamIsLive && initialStartPositionMs > 5000L) ? initialStartPositionMs : 0L;
+        errorLogCommitUrl = intent != null && intent.getStringExtra(EXTRA_ERROR_LOG_COMMIT_URL) != null
+                ? intent.getStringExtra(EXTRA_ERROR_LOG_COMMIT_URL).trim()
+                : "";
+        errorLogDocName = intent != null && intent.getStringExtra(EXTRA_ERROR_LOG_DOC_NAME) != null
+                ? intent.getStringExtra(EXTRA_ERROR_LOG_DOC_NAME).trim()
+                : "";
+        errorLogFieldsJson = intent != null && intent.getStringExtra(EXTRA_ERROR_LOG_FIELDS_JSON) != null
+                ? intent.getStringExtra(EXTRA_ERROR_LOG_FIELDS_JSON).trim()
+                : "";
+        progressCommitUrl = intent != null && intent.getStringExtra(EXTRA_PROGRESS_COMMIT_URL) != null
+                ? intent.getStringExtra(EXTRA_PROGRESS_COMMIT_URL).trim()
+                : "";
+        progressDocName = intent != null && intent.getStringExtra(EXTRA_PROGRESS_DOC_NAME) != null
+                ? intent.getStringExtra(EXTRA_PROGRESS_DOC_NAME).trim()
+                : "";
+        progressMetaJson = intent != null && intent.getStringExtra(EXTRA_PROGRESS_META_JSON) != null
+                ? intent.getStringExtra(EXTRA_PROGRESS_META_JSON).trim()
+                : "";
         boolean initialCoverFit = intent == null || intent.getBooleanExtra(EXTRA_COVER_FIT, true);
         resizeModeIndex = initialCoverFit ? 0 : 2;
 
-        attempts = buildAttempts(streamUrl);
+        attempts = buildAttemptsWithBackups(streamUrl, backupUrlsJson);
         currentAttemptIndex = 0;
 
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -343,6 +394,30 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (attempt.url != null && isValidHttpUrl(attempt.url) && seen.add(attempt.key())) {
             list.add(attempt);
         }
+    }
+
+    private List<PlaybackAttempt> buildAttemptsWithBackups(String primaryUrl, String rawBackupJson) {
+        List<PlaybackAttempt> combined = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (PlaybackAttempt a : buildAttempts(primaryUrl)) {
+            addUnique(combined, seen, a);
+        }
+        if (rawBackupJson != null && !rawBackupJson.trim().isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(rawBackupJson);
+                int max = Math.min(arr.length(), 6);
+                for (int i = 0; i < max; i++) {
+                    String backup = arr.optString(i, "").trim();
+                    if (!isValidHttpUrl(backup)) continue;
+                    for (PlaybackAttempt a : buildAttempts(backup)) {
+                        addUnique(combined, seen, a);
+                    }
+                }
+            } catch (Exception ignored) {
+                // Keep primary URL attempts when backup JSON is malformed
+            }
+        }
+        return combined;
     }
 
     private boolean isNumericStreamPath(String url) {
@@ -582,6 +657,16 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         titleBox.addView(subtitleView);
         topBar.addView(titleBox);
+
+        tracksButton = makeActionButton("Faixas", Color.argb(210, 12, 18, 32));
+        tracksButton.setOnClickListener(v -> showTracksDialog());
+        LinearLayout.LayoutParams tracksParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        tracksParams.setMarginEnd(dp(8));
+        tracksButton.setLayoutParams(tracksParams);
+        topBar.addView(tracksButton);
 
         resizeButton = makeActionButton(RESIZE_LABELS[resizeModeIndex], Color.argb(210, 12, 18, 32));
         resizeButton.setOnClickListener(v -> cycleResizeMode());
@@ -1071,6 +1156,139 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
     }
 
+    private void showTracksDialog() {
+        if (player == null || trackSelector == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        hudHandler.removeCallbacks(hideHudRunnable);
+        final String[] options = new String[] { "Áudio", "Legendas", "Qualidade de vídeo" };
+        new AlertDialog.Builder(this)
+                .setTitle("Faixas e qualidade")
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) {
+                        showTrackTypePicker(C.TRACK_TYPE_AUDIO, "Áudio", false);
+                    } else if (which == 1) {
+                        showTrackTypePicker(C.TRACK_TYPE_TEXT, "Legendas", true);
+                    } else {
+                        showVideoQualityPicker();
+                    }
+                })
+                .setOnDismissListener(d -> scheduleHudHide())
+                .show();
+    }
+
+    private void showTrackTypePicker(final int trackType, String dialogTitle, boolean allowDisable) {
+        if (player == null || trackSelector == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        Tracks currentTracks = player.getCurrentTracks();
+        final List<String> labels = new ArrayList<>();
+        final List<TrackSelectionOverride> overrides = new ArrayList<>();
+
+        labels.add(allowDisable ? "Desativar legendas" : "Padrão automático");
+        overrides.add(null);
+
+        int autoIndex = 1;
+        for (Tracks.Group group : currentTracks.getGroups()) {
+            if (group.getType() != trackType || !group.isSupported()) {
+                continue;
+            }
+            for (int i = 0; i < group.length; i++) {
+                if (!group.isTrackSupported(i)) continue;
+                Format fmt = group.getTrackFormat(i);
+                String desc = buildTrackLabel(fmt, trackType, autoIndex++);
+                labels.add(desc);
+                overrides.add(new TrackSelectionOverride(group.getMediaTrackGroup(), i));
+            }
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle(dialogTitle)
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (trackSelector == null) return;
+                    DefaultTrackSelector.Parameters.Builder builder = trackSelector.buildUponParameters();
+                    if (which == 0) {
+                        builder.clearOverridesOfType(trackType);
+                        builder.setTrackTypeDisabled(trackType, allowDisable);
+                    } else {
+                        TrackSelectionOverride selected = overrides.get(which);
+                        if (selected != null) {
+                            builder.setTrackTypeDisabled(trackType, false);
+                            builder.clearOverridesOfType(trackType);
+                            builder.addOverride(selected);
+                        }
+                    }
+                    trackSelector.setParameters(builder.build());
+                })
+                .setNegativeButton("Fechar", null)
+                .show();
+    }
+
+    private String buildTrackLabel(Format fmt, int trackType, int index) {
+        StringBuilder sb = new StringBuilder();
+        if (fmt.label != null && !fmt.label.trim().isEmpty()) {
+            sb.append(fmt.label.trim());
+        } else if (fmt.language != null && !fmt.language.trim().isEmpty() && !"und".equalsIgnoreCase(fmt.language)) {
+            sb.append(fmt.language.trim().toUpperCase(Locale.US));
+        } else {
+            sb.append((trackType == C.TRACK_TYPE_AUDIO ? "Áudio " : "Legenda ") + index);
+        }
+        if (trackType == C.TRACK_TYPE_AUDIO && fmt.channelCount > 0) {
+            sb.append(fmt.channelCount >= 6 ? " · 5.1" : " · " + fmt.channelCount + "ch");
+        }
+        return sb.toString();
+    }
+
+    private void showVideoQualityPicker() {
+        if (player == null || trackSelector == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        Tracks currentTracks = player.getCurrentTracks();
+        final List<String> labels = new ArrayList<>();
+        final List<Integer> maxHeights = new ArrayList<>();
+        final Set<Integer> seenHeights = new HashSet<>();
+
+        labels.add("Automática (recomendada)");
+        maxHeights.add(0);
+
+        List<Integer> foundHeights = new ArrayList<>();
+        for (Tracks.Group group : currentTracks.getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_VIDEO || !group.isSupported()) {
+                continue;
+            }
+            for (int i = 0; i < group.length; i++) {
+                if (!group.isTrackSupported(i)) continue;
+                int h = group.getTrackFormat(i).height;
+                if (h >= 240 && seenHeights.add(h)) {
+                    foundHeights.add(h);
+                }
+            }
+        }
+        java.util.Collections.sort(foundHeights, java.util.Collections.reverseOrder());
+        for (int h : foundHeights) {
+            String tier = h >= 2000 ? " (4K)" : h >= 1000 ? " (FHD)" : h >= 700 ? " (HD)" : " (SD)";
+            labels.add(h + "p" + tier);
+            maxHeights.add(h);
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("Qualidade de vídeo")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (trackSelector == null) return;
+                    int selectedHeight = maxHeights.get(which);
+                    DefaultTrackSelector.Parameters.Builder builder = trackSelector.buildUponParameters();
+                    if (selectedHeight <= 0) {
+                        builder.setMaxVideoSize(3840, 2160);
+                    } else {
+                        int maxW = Math.max(640, (selectedHeight * 16) / 9 + 64);
+                        builder.setMaxVideoSize(maxW, selectedHeight);
+                    }
+                    trackSelector.setParameters(builder.build());
+                })
+                .setNegativeButton("Fechar", null)
+                .show();
+    }
+
     private void enterImmersiveMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -1133,7 +1351,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                 new DefaultMediaSourceFactory(httpFactory, extractorsFactory);
 
         // Fast-start ABR: opens immediately on fastest ready rendition and ramps up to true 4K UHD (3840x2160)
-        DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
+        trackSelector = new DefaultTrackSelector(this);
         trackSelector.setParameters(
                 trackSelector.buildUponParameters()
                         .setMaxVideoSize(3840, 2160)
@@ -1162,6 +1380,13 @@ public class NativePlayerActivity extends AppCompatActivity {
                 } else if (playbackState == Player.STATE_READY) {
                     probeGeneration++;
                     hideError();
+                    if (!initialSeekApplied && !streamIsLive && initialStartPositionMs > 5000L && player != null) {
+                        initialSeekApplied = true;
+                        long dur = player.getDuration();
+                        if (dur <= 0L || initialStartPositionMs < dur - 5000L) {
+                            player.seekTo(initialStartPositionMs);
+                        }
+                    }
                     if (loadingOverlay != null) {
                         loadingOverlay.setVisibility(View.GONE);
                     }
@@ -1221,6 +1446,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                 }
                 String fallbackMsg = mapPlaybackError(error);
                 showError(fallbackMsg);
+                sendNativePlaybackErrorLog(error.getErrorCodeName(), fallbackMsg);
 
                 // Run a fast background probe to surface exact server response when container/manifest fails
                 if (isParsingError(error.errorCode)) {
@@ -1523,8 +1749,11 @@ public class NativePlayerActivity extends AppCompatActivity {
         hudHandler.removeCallbacks(progressTickRunnable);
         hudHandler.removeCallbacks(epgTickRunnable);
         if (player != null) {
-            if (!player.isCurrentMediaItemLive()) {
-                savedPositionMs = Math.max(0L, player.getCurrentPosition());
+            if (!streamIsLive && !player.isCurrentMediaItemLive()) {
+                long pos = Math.max(0L, player.getCurrentPosition());
+                long dur = Math.max(0L, player.getDuration());
+                savedPositionMs = pos;
+                persistVodProgressIfValid(pos, dur);
             } else {
                 savedPositionMs = 0L;
             }
@@ -1533,7 +1762,192 @@ public class NativePlayerActivity extends AppCompatActivity {
             }
             player.release();
             player = null;
+            trackSelector = null;
         }
+    }
+
+    private void persistVodProgressIfValid(long posMs, long durMs) {
+        if (streamIsLive || durMs < 30000L || posMs < 10000L) {
+            return;
+        }
+        try {
+            SharedPreferences prefs = getSharedPreferences(PROGRESS_PREFS_NAME, MODE_PRIVATE);
+            boolean completed = posMs >= (durMs * 95L) / 100L;
+            if (completed) {
+                prefs.edit().clear().apply();
+                return;
+            }
+            prefs.edit()
+                    .putBoolean("hasProgress", true)
+                    .putString("url", streamUrl)
+                    .putString("title", streamTitle)
+                    .putLong("positionMs", posMs)
+                    .putLong("durationMs", durMs)
+                    .apply();
+            sendNativeProgressCommit(posMs, durMs);
+        } catch (Exception ignored) {
+            // Non-fatal local progress cache
+        }
+    }
+
+    private void sendNativeProgressCommit(long posMs, long durMs) {
+        if (progressCommitUrl.isEmpty() || progressDocName.isEmpty() || progressMetaJson.isEmpty()) {
+            return;
+        }
+        if (!progressCommitUrl.toLowerCase(Locale.US).startsWith("https://")) {
+            return;
+        }
+        final String endpoint = progressCommitUrl;
+        final String docName = progressDocName;
+        final String metaRaw = progressMetaJson;
+        final long posSec = Math.max(0L, Math.min(86400L, posMs / 1000L));
+        final long durSec = Math.max(0L, Math.min(86400L, durMs / 1000L));
+        final int pct = durSec > 0L ? (int) Math.max(0L, Math.min(100L, (posSec * 100L) / durSec)) : 0;
+
+        PRESENCE_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                JSONObject meta = new JSONObject(metaRaw);
+                String itemKey = truncate(meta.optString("itemKey", streamUrl).trim(), 300);
+                String title = truncate(meta.optString("title", streamTitle).trim(), 140);
+                String urlVal = truncate(meta.optString("url", meta.optString("streamUrl", streamUrl)).trim(), 600);
+                String group = truncate(meta.optString("group", streamGroup).trim(), 80);
+                String logo = truncate(meta.optString("logo", "").trim(), 500);
+                String section = meta.optString("section", meta.optString("kind", "movies")).trim();
+                if ("movie".equalsIgnoreCase(section)) {
+                    section = "movies";
+                }
+                if (!"live".equals(section) && !"movies".equals(section) && !"series".equals(section)) {
+                    section = "movies";
+                }
+                if (itemKey.isEmpty() || title.isEmpty() || !isValidHttpUrl(urlVal)) {
+                    return;
+                }
+
+                JSONObject fields = new JSONObject();
+                fields.put("itemKey", new JSONObject().put("stringValue", itemKey));
+                fields.put("title", new JSONObject().put("stringValue", title));
+                fields.put("url", new JSONObject().put("stringValue", urlVal));
+                fields.put("group", new JSONObject().put("stringValue", group));
+                fields.put("logo", new JSONObject().put("stringValue", logo));
+                fields.put("section", new JSONObject().put("stringValue", section));
+                fields.put("positionSec", new JSONObject().put("integerValue", String.valueOf(posSec)));
+                fields.put("durationSec", new JSONObject().put("integerValue", String.valueOf(durSec)));
+                fields.put("percent", new JSONObject().put("integerValue", String.valueOf(pct)));
+
+                JSONObject update = new JSONObject();
+                update.put("name", docName);
+                update.put("fields", fields);
+
+                JSONObject transform = new JSONObject();
+                transform.put("fieldPath", "updatedAt");
+                transform.put("setToServerValue", "REQUEST_TIME");
+
+                JSONObject write = new JSONObject();
+                write.put("update", update);
+                write.put("updateTransforms", new JSONArray().put(transform));
+
+                JSONObject body = new JSONObject();
+                body.put("writes", new JSONArray().put(write));
+
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+                // Non-fatal background progress commit
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
+    }
+
+    private void sendNativePlaybackErrorLog(String errorCode, String errorMessage) {
+        if (errorLogSent || errorLogCommitUrl.isEmpty() || errorLogDocName.isEmpty() || errorLogFieldsJson.isEmpty()) {
+            return;
+        }
+        if (!errorLogCommitUrl.toLowerCase(Locale.US).startsWith("https://")) {
+            return;
+        }
+        errorLogSent = true;
+        final String endpoint = errorLogCommitUrl;
+        final String docName = errorLogDocName;
+        final String fieldsRaw = errorLogFieldsJson;
+        final String safeCode = truncate(errorCode != null ? errorCode.trim() : "PLAYBACK_ERROR", 64);
+        final String safeMsg = truncate(errorMessage != null ? errorMessage.trim() : "Falha na reprodução", 240);
+        final String deviceModel = truncate(
+                ((Build.MANUFACTURER != null ? Build.MANUFACTURER + " " : "")
+                        + (Build.MODEL != null ? Build.MODEL : "Android")).trim(),
+                80
+        );
+
+        PRESENCE_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                JSONObject base = new JSONObject(fieldsRaw);
+                String ownerId = base.optString("ownerId", "").trim();
+                String macAddress = base.optString("macAddress", "").trim().toUpperCase(Locale.US);
+                String channelTitle = truncate(base.optString("channelTitle", streamTitle).trim(), 140);
+                String streamHost = truncate(base.optString("streamHost", "desconhecido").trim(), 160);
+                String appVersion = truncate(base.optString("appVersion", "1.0.0").trim(), 32);
+                if (ownerId.isEmpty() || macAddress.length() != 17) {
+                    return;
+                }
+
+                JSONObject fields = new JSONObject();
+                fields.put("ownerId", new JSONObject().put("stringValue", ownerId));
+                fields.put("macAddress", new JSONObject().put("stringValue", macAddress));
+                fields.put("channelTitle", new JSONObject().put("stringValue", channelTitle));
+                fields.put("streamHost", new JSONObject().put("stringValue", streamHost));
+                fields.put("errorCode", new JSONObject().put("stringValue", safeCode));
+                fields.put("errorMessage", new JSONObject().put("stringValue", safeMsg));
+                fields.put("platform", new JSONObject().put("stringValue", "android"));
+                fields.put("appVersion", new JSONObject().put("stringValue", appVersion));
+                fields.put("deviceModel", new JSONObject().put("stringValue", deviceModel));
+
+                JSONObject update = new JSONObject();
+                update.put("name", docName);
+                update.put("fields", fields);
+
+                JSONObject transform = new JSONObject();
+                transform.put("fieldPath", "createdAt");
+                transform.put("setToServerValue", "REQUEST_TIME");
+
+                JSONObject write = new JSONObject();
+                write.put("update", update);
+                write.put("updateTransforms", new JSONArray().put(transform));
+
+                JSONObject body = new JSONObject();
+                body.put("writes", new JSONArray().put(write));
+
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+                // Non-fatal background error log
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
     }
 
     private void parseEpgScheduleJson(String rawJson) {
@@ -1762,6 +2176,12 @@ public class NativePlayerActivity extends AppCompatActivity {
         hudHandler.removeCallbacks(hideHudRunnable);
         hudHandler.removeCallbacks(progressTickRunnable);
         if (player != null) {
+            if (!streamIsLive && !player.isCurrentMediaItemLive()) {
+                persistVodProgressIfValid(
+                        Math.max(0L, player.getCurrentPosition()),
+                        Math.max(0L, player.getDuration())
+                );
+            }
             player.pause();
         }
     }

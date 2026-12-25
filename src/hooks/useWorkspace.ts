@@ -45,6 +45,7 @@ import {
   type BranchMemberRecord,
   type BranchRecord,
   type BranchStatus,
+  type BroadcastNoticeRecord,
   type ClientDevice,
   type ClientPixRequestRecord,
   type DeviceAccessLogRecord,
@@ -57,6 +58,7 @@ import {
   type MercadoPagoConfig,
   type PixPaymentRecord,
   type PixPaymentStatus,
+  type PlaybackErrorLogRecord,
   type PlaylistOutput,
   type ResellerMemberRecord,
   type ResellerPlanRecord,
@@ -67,6 +69,10 @@ import {
   type ServerStatus,
   type WorkspaceBranding,
 } from '../types';
+import type {
+  BroadcastNoticeDraft,
+  EnterpriseSettingsDraft,
+} from '../components/StreamingEnterpriseView';
 import {
   bindDeviceIpToIdentity,
   compilePublicSecurityPolicy,
@@ -312,6 +318,16 @@ function buildDeviceConfigPayload(
     | 'pixApiBaseUrl'
     | 'firstAccessBackdropUrl'
     | 'christianThemeEnabled'
+    | 'backupDnsUrls'
+    | 'maxConcurrentScreens'
+    | 'expiryReminderDays'
+    | 'supportQrUrl'
+    | 'termsUrl'
+    | 'privacyUrl'
+    | 'officialSiteUrl'
+    | 'streamProxyEnabled'
+    | 'streamTokenTtlMinutes'
+    | 'parentalControlEnabled'
   >,
   serverDns: string,
   playlistUrl: string,
@@ -365,6 +381,24 @@ function buildDeviceConfigPayload(
     pixMonthlyDays: Math.max(1, Math.min(3650, Math.trunc(branding.pixMonthlyDays ?? 30))),
     pixApiBaseUrl: safePixApiBase,
     christianThemeEnabled: Boolean(branding.christianThemeEnabled),
+    backupDnsUrls: (branding.backupDnsUrls ?? '').trim().slice(0, SCHEMA_LIMITS.BACKUP_DNS_URLS_MAX),
+    maxConcurrentScreens: Math.max(1, Math.min(10, Math.trunc(branding.maxConcurrentScreens ?? 1))),
+    expiryReminderDays: Math.max(0, Math.min(30, Math.trunc(branding.expiryReminderDays ?? 5))),
+    supportQrUrl: isValidOptionalHttpUrl((branding.supportQrUrl ?? '').trim(), SCHEMA_LIMITS.LEGAL_URL_MAX)
+      ? (branding.supportQrUrl ?? '').trim()
+      : '',
+    termsUrl: isValidOptionalHttpUrl((branding.termsUrl ?? '').trim(), SCHEMA_LIMITS.LEGAL_URL_MAX)
+      ? (branding.termsUrl ?? '').trim()
+      : '',
+    privacyUrl: isValidOptionalHttpUrl((branding.privacyUrl ?? '').trim(), SCHEMA_LIMITS.LEGAL_URL_MAX)
+      ? (branding.privacyUrl ?? '').trim()
+      : '',
+    officialSiteUrl: isValidOptionalHttpUrl((branding.officialSiteUrl ?? '').trim(), SCHEMA_LIMITS.LEGAL_URL_MAX)
+      ? (branding.officialSiteUrl ?? '').trim()
+      : '',
+    streamProxyEnabled: Boolean(branding.streamProxyEnabled),
+    streamTokenTtlMinutes: Math.max(10, Math.min(720, Math.trunc(branding.streamTokenTtlMinutes ?? 120))),
+    parentalControlEnabled: branding.parentalControlEnabled !== false,
     updatedAt: serverTimestamp(),
   };
 }
@@ -429,6 +463,8 @@ export function useWorkspace() {
   const [mercadoPagoConfig, setMercadoPagoConfig] = useState<MercadoPagoConfig | null>(null);
   const [pixPayments, setPixPayments] = useState<PixPaymentRecord[]>([]);
   const [clientPixRequests, setClientPixRequests] = useState<ClientPixRequestRecord[]>([]);
+  const [broadcasts, setBroadcasts] = useState<BroadcastNoticeRecord[]>([]);
+  const [playbackErrorLogs, setPlaybackErrorLogs] = useState<PlaybackErrorLogRecord[]>([]);
   const [presenceMap, setPresenceMap] = useState<Map<string, DevicePresenceRecord>>(() => new Map());
   const [loadingPresence, setLoadingPresence] = useState(false);
   const checkingPixRef = useRef<Set<string>>(new Set());
@@ -456,6 +492,8 @@ export function useWorkspace() {
         setMercadoPagoConfig(null);
         setPixPayments([]);
         setClientPixRequests([]);
+        setBroadcasts([]);
+        setPlaybackErrorLogs([]);
         setPresenceMap(new Map());
         setLoadingData(false);
         syncedBranchDevicesRef.current.clear();
@@ -768,6 +806,81 @@ export function useWorkspace() {
       (error) => handleFirestoreError(error, OperationType.LIST, resellersPath),
     );
 
+    const broadcastsPath = `workspaces/${uid}/broadcasts`;
+    const broadcastsQuery = query(
+      collection(db, broadcastsPath),
+      where('ownerId', '==', uid),
+      limit(50),
+    );
+    const unsubBroadcasts = onSnapshot(
+      broadcastsQuery,
+      (snapshot) => {
+        const list: BroadcastNoticeRecord[] = snapshot.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const createdRaw = data.createdAt;
+          const createdAtMs =
+            createdRaw && typeof createdRaw === 'object' && 'toMillis' in createdRaw
+              ? (createdRaw as { toMillis: () => number }).toMillis()
+              : 0;
+          return {
+            id: d.id,
+            ownerId: typeof data.ownerId === 'string' ? data.ownerId : uid,
+            title: typeof data.title === 'string' ? data.title : '',
+            body: typeof data.body === 'string' ? data.body : '',
+            category:
+              data.category === 'maintenance' || data.category === 'news' || data.category === 'billing'
+                ? data.category
+                : 'notice',
+            active: data.active === true,
+            createdAtMs,
+          };
+        });
+        list.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+        setBroadcasts(list);
+      },
+      () => {
+        // Non-fatal if collection empty/rules pending
+      },
+    );
+
+    const errorLogsPath = 'playbackErrorLogs';
+    const errorLogsQuery = query(
+      collection(db, errorLogsPath),
+      where('ownerId', '==', uid),
+      limit(120),
+    );
+    const unsubErrorLogs = onSnapshot(
+      errorLogsQuery,
+      (snapshot) => {
+        const list: PlaybackErrorLogRecord[] = snapshot.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const createdRaw = data.createdAt;
+          const createdAtMs =
+            createdRaw && typeof createdRaw === 'object' && 'toMillis' in createdRaw
+              ? (createdRaw as { toMillis: () => number }).toMillis()
+              : 0;
+          return {
+            id: d.id,
+            ownerId: typeof data.ownerId === 'string' ? data.ownerId : uid,
+            macAddress: typeof data.macAddress === 'string' ? data.macAddress : '',
+            channelTitle: typeof data.channelTitle === 'string' ? data.channelTitle : '',
+            streamHost: typeof data.streamHost === 'string' ? data.streamHost : '',
+            errorCode: typeof data.errorCode === 'string' ? data.errorCode : 'ERROR',
+            errorMessage: typeof data.errorMessage === 'string' ? data.errorMessage : '',
+            appVersion: typeof data.appVersion === 'string' ? data.appVersion : '',
+            deviceModel: typeof data.deviceModel === 'string' ? data.deviceModel : '',
+            platform: data.platform === 'android' ? 'android' : 'web',
+            createdAtMs,
+          };
+        });
+        list.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+        setPlaybackErrorLogs(list);
+      },
+      () => {
+        // Non-fatal diagnostic listener
+      },
+    );
+
     return () => {
       cancelled = true;
       unsubServers();
@@ -778,6 +891,8 @@ export function useWorkspace() {
       unsubAccessLogs();
       unsubResellerPlans();
       unsubResellers();
+      unsubBroadcasts();
+      unsubErrorLogs();
       unsubPix();
       unsubClientReq();
     };
@@ -2962,6 +3077,241 @@ export function useWorkspace() {
     [uid, resellers],
   );
 
+  const saveEnterpriseSettings = useCallback(
+    async (draft: EnterpriseSettingsDraft) => {
+      if (!uid) throw new Error('Faça login para salvar as configurações empresariais.');
+      const backupDnsUrls = draft.backupDnsUrls.trim().slice(0, SCHEMA_LIMITS.BACKUP_DNS_URLS_MAX);
+      for (const line of backupDnsUrls.split(/[\r\n,;]+/)) {
+        const clean = line.trim();
+        if (clean && !isValidHttpUrl(clean)) {
+          throw new Error(`DNS reserva inválido: "${clean}". Use http:// ou https://.`);
+        }
+      }
+      const supportQrUrl = draft.supportQrUrl.trim();
+      const termsUrl = draft.termsUrl.trim();
+      const privacyUrl = draft.privacyUrl.trim();
+      const officialSiteUrl = draft.officialSiteUrl.trim();
+      if (!isValidOptionalHttpUrl(supportQrUrl, SCHEMA_LIMITS.LEGAL_URL_MAX)) {
+        throw new Error('A URL do QR Code de suporte deve começar com http:// ou https://.');
+      }
+      if (!isValidOptionalHttpUrl(termsUrl, SCHEMA_LIMITS.LEGAL_URL_MAX)) {
+        throw new Error('A URL dos Termos de Uso deve começar com http:// ou https://.');
+      }
+      if (!isValidOptionalHttpUrl(privacyUrl, SCHEMA_LIMITS.LEGAL_URL_MAX)) {
+        throw new Error('A URL da Política de Privacidade deve começar com http:// ou https://.');
+      }
+      if (!isValidOptionalHttpUrl(officialSiteUrl, SCHEMA_LIMITS.LEGAL_URL_MAX)) {
+        throw new Error('A URL do site oficial deve começar com http:// ou https://.');
+      }
+
+      const payload = {
+        backupDnsUrls,
+        maxConcurrentScreens: Math.max(1, Math.min(10, Math.trunc(draft.maxConcurrentScreens || 1))),
+        expiryReminderDays: Math.max(0, Math.min(30, Math.trunc(draft.expiryReminderDays ?? 5))),
+        supportQrUrl,
+        termsUrl,
+        privacyUrl,
+        officialSiteUrl,
+        streamProxyEnabled: Boolean(draft.streamProxyEnabled),
+        streamTokenTtlMinutes: Math.max(10, Math.min(720, Math.trunc(draft.streamTokenTtlMinutes || 120))),
+        parentalControlEnabled: Boolean(draft.parentalControlEnabled),
+        updatedAt: serverTimestamp(),
+      };
+
+      const path = `workspaces/${uid}`;
+      const ref = doc(db, 'workspaces', uid);
+      try {
+        const existing = await getDoc(ref);
+        const mergedBranding: WorkspaceBranding = {
+          ...effectiveBranding,
+          backupDnsUrls: payload.backupDnsUrls,
+          maxConcurrentScreens: payload.maxConcurrentScreens,
+          expiryReminderDays: payload.expiryReminderDays,
+          supportQrUrl: payload.supportQrUrl,
+          termsUrl: payload.termsUrl,
+          privacyUrl: payload.privacyUrl,
+          officialSiteUrl: payload.officialSiteUrl,
+          streamProxyEnabled: payload.streamProxyEnabled,
+          streamTokenTtlMinutes: payload.streamTokenTtlMinutes,
+          parentalControlEnabled: payload.parentalControlEnabled,
+        };
+        const batch = writeBatch(db);
+        if (existing.exists()) {
+          batch.update(ref, payload);
+        } else {
+          batch.set(ref, {
+            ownerId: uid,
+            appName: mergedBranding.appName,
+            tagline: mergedBranding.tagline,
+            logoUrl: mergedBranding.logoUrl,
+            backdropUrl: mergedBranding.backdropUrl,
+            accentColor: mergedBranding.accentColor,
+            supportContact: mergedBranding.supportContact,
+            disclaimerText: mergedBranding.disclaimerText,
+            layoutTheme: normalizeLayoutTheme(mergedBranding.layoutTheme),
+            announcementTitle: mergedBranding.announcementTitle ?? '',
+            announcementBody: mergedBranding.announcementBody ?? '',
+            announcementActive: Boolean(mergedBranding.announcementActive),
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        }
+        for (const device of devices.slice(0, 200)) {
+          const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+          batch.set(
+            doc(db, 'deviceConfigs', hash),
+            buildDeviceConfigPayload(
+              uid,
+              mergedBranding,
+              device.serverDnsSnapshot,
+              device.playlistUrl,
+              device.status,
+              device.expiresAt,
+              device.branchId,
+              device.resellerId,
+            ),
+          );
+        }
+        await batch.commit();
+        setBranding(mergedBranding);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [uid, devices, effectiveBranding],
+  );
+
+  const sendBroadcastNotice = useCallback(
+    async (draft: BroadcastNoticeDraft) => {
+      if (!uid) throw new Error('Faça login para publicar comunicados.');
+      const title = draft.title.trim().slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX);
+      const body = draft.body.trim().slice(0, SCHEMA_LIMITS.ANNOUNCEMENT_BODY_MAX);
+      if (!title || !body) {
+        throw new Error('Preencha o título e a mensagem do comunicado.');
+      }
+      const id = generateDocId('bc');
+      const path = `workspaces/${uid}/broadcasts/${id}`;
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'workspaces', uid, 'broadcasts', id), {
+          ownerId: uid,
+          title,
+          body,
+          category: draft.category,
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        let mergedBranding: WorkspaceBranding | null = null;
+        if (draft.pushToBanner) {
+          mergedBranding = {
+            ...effectiveBranding,
+            announcementTitle: title,
+            announcementBody: body,
+            announcementActive: true,
+          };
+          const wsRef = doc(db, 'workspaces', uid);
+          const wsSnap = await getDoc(wsRef);
+          if (wsSnap.exists()) {
+            batch.update(wsRef, {
+              announcementTitle: title,
+              announcementBody: body,
+              announcementActive: true,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(wsRef, {
+              ownerId: uid,
+              ...DEFAULT_BRANDING,
+              announcementTitle: title,
+              announcementBody: body,
+              announcementActive: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          for (const device of devices.slice(0, 150)) {
+            const hash = await computeDeviceLookupHash(device.macAddress, device.deviceKey);
+            batch.set(
+              doc(db, 'deviceConfigs', hash),
+              buildDeviceConfigPayload(
+                uid,
+                mergedBranding,
+                device.serverDnsSnapshot,
+                device.playlistUrl,
+                device.status,
+                device.expiresAt,
+                device.branchId,
+                device.resellerId,
+              ),
+            );
+          }
+        }
+        await batch.commit();
+        if (mergedBranding) setBranding(mergedBranding);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    [uid, devices, effectiveBranding],
+  );
+
+  const toggleBroadcastActive = useCallback(
+    async (id: string, active: boolean) => {
+      if (!uid) return;
+      const path = `workspaces/${uid}/broadcasts/${id}`;
+      try {
+        await updateDoc(doc(db, 'workspaces', uid, 'broadcasts', id), {
+          active: Boolean(active),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    [uid],
+  );
+
+  const deleteBroadcastNotice = useCallback(
+    async (id: string) => {
+      if (!uid) return;
+      const path = `workspaces/${uid}/broadcasts/${id}`;
+      try {
+        await deleteDoc(doc(db, 'workspaces', uid, 'broadcasts', id));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid],
+  );
+
+  const deletePlaybackErrorLog = useCallback(
+    async (id: string) => {
+      if (!uid) return;
+      const path = `playbackErrorLogs/${id}`;
+      try {
+        await deleteDoc(doc(db, 'playbackErrorLogs', id));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      }
+    },
+    [uid],
+  );
+
+  const clearPlaybackErrorLogs = useCallback(async () => {
+    if (!uid || playbackErrorLogs.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      for (const item of playbackErrorLogs.slice(0, 120)) {
+        batch.delete(doc(db, 'playbackErrorLogs', item.id));
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'playbackErrorLogs');
+    }
+  }, [uid, playbackErrorLogs]);
+
   return {
     authReady,
     user,
@@ -2979,6 +3329,8 @@ export function useWorkspace() {
     accessLogs,
     resellerPlans,
     resellers,
+    broadcasts,
+    playbackErrorLogs,
     mercadoPagoConfig: effectiveMercadoPago,
     pixPayments,
     presenceMap,
@@ -2987,6 +3339,12 @@ export function useWorkspace() {
     saveBranding,
     saveGlobalPlaylist,
     saveAppUpdate,
+    saveEnterpriseSettings,
+    sendBroadcastNotice,
+    toggleBroadcastActive,
+    deleteBroadcastNotice,
+    deletePlaybackErrorLog,
+    clearPlaybackErrorLogs,
     saveMercadoPagoConfig,
     generatePixForDevice,
     syncPixPaymentStatus,

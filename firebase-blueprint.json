@@ -34,6 +34,16 @@
         "updateMandatory": { "type": "boolean", "description": "Quando verdadeiro, obriga o cliente a atualizar para continuar." },
         "updateActive": { "type": "boolean", "description": "Ativa ou pausa o aviso automático de atualização nos aparelhos." },
         "christianThemeEnabled": { "type": "boolean", "description": "Aplica o Tema Cristão em tempo real na tela inicial e no player dos APKs." },
+        "backupDnsUrls": { "type": "string", "description": "URLs de DNS reserva separadas por vírgula ou quebra de linha para failover automático." },
+        "maxConcurrentScreens": { "type": "integer", "description": "Limite de telas simultâneas permitidas por conta/dispositivo (1 a 10)." },
+        "expiryReminderDays": { "type": "integer", "description": "Dias antes do vencimento para exibir lembrete na TV (0 a 30)." },
+        "supportQrUrl": { "type": "string", "description": "Link HTTPS de suporte (ex.: WhatsApp) exibido em QR Code na TV." },
+        "termsUrl": { "type": "string", "description": "Link HTTPS dos Termos de Uso." },
+        "privacyUrl": { "type": "string", "description": "Link HTTPS da Política de Privacidade (LGPD)." },
+        "officialSiteUrl": { "type": "string", "description": "Link HTTPS da página oficial de download/suporte." },
+        "streamProxyEnabled": { "type": "boolean", "description": "Habilita entrega protegida por token temporário assinado via servidor." },
+        "streamTokenTtlMinutes": { "type": "integer", "description": "Validade do token temporário de stream em minutos (10 a 720)." },
+        "parentalControlEnabled": { "type": "boolean", "description": "Permite controle parental por PIN e perfis infantis nos aparelhos." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -154,6 +164,16 @@
         "pixMonthlyDays": { "type": "integer" },
         "pixApiBaseUrl": { "type": "string" },
         "christianThemeEnabled": { "type": "boolean" },
+        "backupDnsUrls": { "type": "string" },
+        "maxConcurrentScreens": { "type": "integer" },
+        "expiryReminderDays": { "type": "integer" },
+        "supportQrUrl": { "type": "string" },
+        "termsUrl": { "type": "string" },
+        "privacyUrl": { "type": "string" },
+        "officialSiteUrl": { "type": "string" },
+        "streamProxyEnabled": { "type": "boolean" },
+        "streamTokenTtlMinutes": { "type": "integer" },
+        "parentalControlEnabled": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -514,6 +534,95 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["macAddress", "deviceKey", "lookupHash", "ownerId", "updatedAt"]
+    },
+    "BroadcastNotice": {
+      "title": "BroadcastNotice",
+      "description": "Comunicado ou campanha enviada pelo administrador para todos os APKs vinculados.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string", "enum": ["notice", "maintenance", "news", "billing"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "body", "category", "active", "createdAt", "updatedAt"]
+    },
+    "DeviceSettings": {
+      "title": "DeviceSettings",
+      "description": "Preferências e hash SHA-256 do PIN parental configurados pelo próprio lar no dispositivo.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "parentalPinHash": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "parentalPinHash", "updatedAt"]
+    },
+    "ViewerProfile": {
+      "title": "ViewerProfile",
+      "description": "Perfil de espectador vinculado a um dispositivo (até 5 perfis, com opção infantil).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "avatarColor": { "type": "string", "enum": ["amber", "emerald", "sky", "rose", "teal", "slate"] },
+        "isKids": { "type": "boolean" },
+        "pinProtected": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "avatarColor", "isKids", "pinProtected", "createdAt", "updatedAt"]
+    },
+    "WatchProgress": {
+      "title": "WatchProgress",
+      "description": "Progresso salvo em nuvem para continuar assistindo filmes e séries do minuto exato.",
+      "type": "object",
+      "properties": {
+        "itemKey": { "type": "string" },
+        "title": { "type": "string" },
+        "url": { "type": "string" },
+        "group": { "type": "string" },
+        "logo": { "type": "string" },
+        "section": { "type": "string", "enum": ["live", "movies", "series"] },
+        "positionSec": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "percent": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemKey", "title", "url", "group", "logo", "section", "positionSec", "durationSec", "percent", "updatedAt"]
+    },
+    "ConcurrentSession": {
+      "title": "ConcurrentSession",
+      "description": "Sessão ativa em tela para controle em tempo real do limite de telas simultâneas.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "web"] },
+        "activeChannel": { "type": "string" },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "deviceModel", "platform", "activeChannel", "lastSeenAt"]
+    },
+    "PlaybackErrorLog": {
+      "title": "PlaybackErrorLog",
+      "description": "Registro de erro real de reprodução enviado pelo player web ou nativo para diagnóstico.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "channelTitle": { "type": "string" },
+        "streamHost": { "type": "string" },
+        "errorCode": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "web"] },
+        "appVersion": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "macAddress", "channelTitle", "streamHost", "errorCode", "errorMessage", "platform", "appVersion", "deviceModel", "createdAt"]
     }
   },
   "auth": {
@@ -595,6 +704,30 @@
     "/deviceIpBindings/{ipHash}": {
       "schema": { "$ref": "#/entities/DeviceIpBinding" },
       "description": "Mapeamento hash-keyed (sem listagem) para recuperação automática do MAC cadastrado pelo IP público do aparelho."
+    },
+    "/workspaces/{ownerId}/broadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/BroadcastNotice" },
+      "description": "Histórico de comunicados e campanhas disparados pelo administrador para os APKs."
+    },
+    "/deviceSettings/{lookupHash}": {
+      "schema": { "$ref": "#/entities/DeviceSettings" },
+      "description": "Configurações parentais com PIN armazenado apenas em hash SHA-256."
+    },
+    "/deviceProfiles/{lookupHash}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/ViewerProfile" },
+      "description": "Perfis de usuário (incluindo infantil) sincronizados na conta do dispositivo."
+    },
+    "/deviceProgress/{lookupHash}/items/{itemHash}": {
+      "schema": { "$ref": "#/entities/WatchProgress" },
+      "description": "Lista de continuar assistindo sincronizada em nuvem por dispositivo."
+    },
+    "/deviceSessions/{lookupHash}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ConcurrentSession" },
+      "description": "Controle de telas simultâneas ativas por dispositivo."
+    },
+    "/playbackErrorLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PlaybackErrorLog" },
+      "description": "Logs de falha de reprodução para monitoramento no painel administrativo."
     }
   }
 }

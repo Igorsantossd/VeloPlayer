@@ -130,6 +130,17 @@ function parseRestDeviceConfig(docData: FirestoreRestDoc): DeviceConfigRecord | 
     pixMonthlyPriceCents: intVal(f, 'pixMonthlyPriceCents', 3000),
     pixMonthlyDays: intVal(f, 'pixMonthlyDays', 30),
     pixApiBaseUrl: str(f, 'pixApiBaseUrl', ''),
+    christianThemeEnabled: bool(f, 'christianThemeEnabled', false),
+    backupDnsUrls: str(f, 'backupDnsUrls', ''),
+    maxConcurrentScreens: Math.max(1, Math.min(10, intVal(f, 'maxConcurrentScreens', 1))),
+    expiryReminderDays: Math.max(0, Math.min(30, intVal(f, 'expiryReminderDays', 5))),
+    supportQrUrl: str(f, 'supportQrUrl', ''),
+    termsUrl: str(f, 'termsUrl', ''),
+    privacyUrl: str(f, 'privacyUrl', ''),
+    officialSiteUrl: str(f, 'officialSiteUrl', ''),
+    streamProxyEnabled: bool(f, 'streamProxyEnabled', false),
+    streamTokenTtlMinutes: Math.max(10, Math.min(720, intVal(f, 'streamTokenTtlMinutes', 120))),
+    parentalControlEnabled: bool(f, 'parentalControlEnabled', true),
   };
 }
 
