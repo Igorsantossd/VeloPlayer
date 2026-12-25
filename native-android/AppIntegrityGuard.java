@@ -66,28 +66,10 @@ public final class AppIntegrityGuard {
         return raw.replace(":", "").replace(" ", "").trim().toUpperCase(Locale.US);
     }
 
-    private static String readSigningCertSha256(Context context) {
+    private static String toHexSha256(byte[] certBytes) {
         try {
-            PackageManager pm = context.getPackageManager();
-            String pkg = context.getPackageName();
-            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                    ? PackageManager.GET_SIGNING_CERTIFICATES
-                    : PackageManager.GET_SIGNATURES;
-            PackageInfo info = pm.getPackageInfo(pkg, flags);
-            Signature[] sigs = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
-                sigs = info.signingInfo.hasMultipleSigners()
-                        ? info.signingInfo.getApkContentsSigners()
-                        : info.signingInfo.getSigningCertificateHistory();
-            }
-            if ((sigs == null || sigs.length == 0) && info.signatures != null) {
-                sigs = info.signatures;
-            }
-            if (sigs == null || sigs.length == 0) {
-                return "";
-            }
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(sigs[0].toByteArray());
+            byte[] digest = md.digest(certBytes);
             StringBuilder sb = new StringBuilder(digest.length * 2);
             for (byte b : digest) {
                 sb.append(String.format(Locale.US, "%02X", b & 0xFF));
@@ -98,9 +80,63 @@ public final class AppIntegrityGuard {
         }
     }
 
+    private static java.util.List<String> readAllSigningCertSha256(Context context) {
+        java.util.List<String> hashes = new java.util.ArrayList<>();
+        Context safeCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        PackageManager pm = safeCtx.getPackageManager();
+        String pkg = safeCtx.getPackageName();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
+                if (info != null && info.signingInfo != null) {
+                    Signature[] contentSigs = info.signingInfo.getApkContentsSigners();
+                    if (contentSigs != null) {
+                        for (Signature s : contentSigs) {
+                            String h = toHexSha256(s.toByteArray());
+                            if (!h.isEmpty() && !hashes.contains(h)) {
+                                hashes.add(h);
+                            }
+                        }
+                    }
+                    Signature[] historySigs = info.signingInfo.getSigningCertificateHistory();
+                    if (historySigs != null) {
+                        for (Signature s : historySigs) {
+                            String h = toHexSha256(s.toByteArray());
+                            if (!h.isEmpty() && !hashes.contains(h)) {
+                                hashes.add(h);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall through to legacy GET_SIGNATURES
+            }
+        }
+
+        if (hashes.isEmpty()) {
+            try {
+                @SuppressWarnings("deprecation")
+                PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES);
+                if (info != null && info.signatures != null) {
+                    for (Signature s : info.signatures) {
+                        String h = toHexSha256(s.toByteArray());
+                        if (!h.isEmpty() && !hashes.contains(h)) {
+                            hashes.add(h);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Handled by caller
+            }
+        }
+        return hashes;
+    }
+
     private static boolean isInsideClonerEnvironment(Context context) {
         try {
-            String path = context.getFilesDir().getAbsolutePath().toLowerCase(Locale.US);
+            Context safeCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            String path = safeCtx.getFilesDir().getAbsolutePath().toLowerCase(Locale.US);
             for (String marker : CLONER_PATH_MARKERS) {
                 if (path.contains(marker)) {
                     return true;
@@ -149,36 +185,46 @@ public final class AppIntegrityGuard {
         if (context == null) {
             return new Result(false, "Contexto inválido.", "", "");
         }
-        String pkg = context.getPackageName() != null ? context.getPackageName() : "";
-        String actualSig = readSigningCertSha256(context);
+        Context safeCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        String pkg = safeCtx.getPackageName() != null ? safeCtx.getPackageName() : "";
+        java.util.List<String> actualSigs = readAllSigningCertSha256(safeCtx);
+        String primarySig = actualSigs.isEmpty() ? "" : actualSigs.get(0);
 
         if (!EXPECTED_PACKAGE.equals(pkg)) {
             return new Result(
                     false,
                     "Pacote não autorizado. Este aplicativo só funciona com a identidade oficial.",
                     pkg,
-                    actualSig
+                    primarySig
             );
         }
 
         String expectedSig = normalizeHex(BuildConfig.EXPECTED_CERT_SHA256);
-        if (!expectedSig.isEmpty()) {
-            if (actualSig.isEmpty() || !constantTimeEquals(expectedSig, normalizeHex(actualSig))) {
+        if (expectedSig.length() == 64 && expectedSig.matches("^[0-9A-F]{64}$")) {
+            boolean matched = false;
+            for (String candidate : actualSigs) {
+                if (constantTimeEquals(expectedSig, normalizeHex(candidate))) {
+                    matched = true;
+                    primarySig = candidate;
+                    break;
+                }
+            }
+            if (!matched) {
                 return new Result(
                         false,
                         "Assinatura do aplicativo inválida ou modificada.",
                         pkg,
-                        actualSig
+                        primarySig
                 );
             }
         }
 
-        if (isInsideClonerEnvironment(context)) {
+        if (isInsideClonerEnvironment(safeCtx)) {
             return new Result(
                     false,
                     "Execução bloqueada em aplicativo clonador ou espaço virtual.",
                     pkg,
-                    actualSig
+                    primarySig
             );
         }
 
@@ -187,23 +233,23 @@ public final class AppIntegrityGuard {
                     false,
                     "Ambiente de modificação em tempo de execução detectado.",
                     pkg,
-                    actualSig
+                    primarySig
             );
         }
 
         if (BuildConfig.STRICT_INTEGRITY) {
-            boolean flagDebuggable = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            boolean flagDebuggable = (safeCtx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             if (flagDebuggable || Debug.isDebuggerConnected() || Debug.waitingForDebugger()) {
                 return new Result(
                         false,
                         "Modo de depuração não permitido nesta versão oficial.",
                         pkg,
-                        actualSig
+                        primarySig
                 );
             }
         }
 
-        return new Result(true, "", pkg, actualSig);
+        return new Result(true, "", pkg, primarySig);
     }
 
     public static boolean enforce(final Activity activity) {

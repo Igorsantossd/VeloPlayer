@@ -135,12 +135,11 @@ jobs:
               "public class MainActivity extends BridgeActivity {",
               "    @Override",
               "    public void onCreate(Bundle savedInstanceState) {",
-              "        if (!AppIntegrityGuard.enforce(this)) {",
-              "            super.onCreate(savedInstanceState);",
-              "            return;",
-              "        }",
               "        registerPlugin(NativePlayerPlugin.class);",
               "        super.onCreate(savedInstanceState);",
+              "        if (!AppIntegrityGuard.enforce(this)) {",
+              "            return;",
+              "        }",
               "        enableImmersiveFullscreen();",
               "    }",
               "",
@@ -520,6 +519,25 @@ jobs:
             echo "=== RESUMO DO ERRO ==="
             grep -A 20 -E "FAILURE:|Could not resolve|Could not find|What went wrong:" /tmp/gradle-build.log | tail -n 60 || true
             exit $STATUS
+          fi
+
+      - name: Verify client APK signature matches pinned SHA-256
+        run: |
+          if [ "${{ steps.keystore.outputs.signed_release }}" = "true" ]; then
+            APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          else
+            APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -f "$APK_PATH" ]; then
+            SIGN_OUT="$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>&1 || true)"
+            ACTUAL_SHA256="$(printf '%s\n' "$SIGN_OUT" | sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+            echo "APK actual SHA-256:   ${ACTUAL_SHA256:-unknown}"
+            echo "APK expected SHA-256: ${VELOPLAYER_EXPECTED_CERT_SHA256:-empty}"
+            if [ -n "$VELOPLAYER_EXPECTED_CERT_SHA256" ] && [ -n "$ACTUAL_SHA256" ] && [ "$ACTUAL_SHA256" != "$VELOPLAYER_EXPECTED_CERT_SHA256" ]; then
+              echo "ERRO: Assinatura do APK compilado diverge de BuildConfig.EXPECTED_CERT_SHA256!"
+              exit 1
+            fi
           fi
 
       - name: Upload signed release APK artifact
