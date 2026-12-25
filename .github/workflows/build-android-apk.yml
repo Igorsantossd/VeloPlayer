@@ -68,11 +68,12 @@ jobs:
 
       - name: Ensure deterministic signing keystore fallback
         run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
+          mkdir -p "$HOME/.android"
+          DBG_KS="$HOME/.android/debug.keystore"
+          if [ ! -f "$DBG_KS" ]; then
             echo "::warning::Cache do debug.keystore nao encontrado; gerando novo keystore. Se voce ja instalou um APK anterior, o app oferecera a atualizacao limpa sem conflito."
             keytool -genkeypair -v \
-              -keystore ~/.android/debug.keystore \
+              -keystore "$DBG_KS" \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
@@ -81,7 +82,9 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|Valid from:" || true
+          echo "VELOPLAYER_DEBUG_KEYSTORE_PATH=$DBG_KS" >> "$GITHUB_ENV"
+          echo "Debug keystore path: $DBG_KS (HOME=$HOME, ANDROID_USER_HOME=${ANDROID_USER_HOME:-unset})"
+          keytool -J-Duser.language=en -list -v -keystore "$DBG_KS" -storepass android -alias androiddebugkey | grep -E "SHA256:|Valid from:" || true
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -355,6 +358,15 @@ jobs:
                 "                keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
                 "            }",
                 "        }",
+                "        debug {",
+                "            def dbgKsPath = System.getenv(\"VELOPLAYER_DEBUG_KEYSTORE_PATH\")",
+                "            if (dbgKsPath) {",
+                "                storeFile file(dbgKsPath)",
+                "                storePassword \"android\"",
+                "                keyAlias \"androiddebugkey\"",
+                "                keyPassword \"android\"",
+                "            }",
+                "        }",
                 "    }",
                 "",
               ].join("\n");
@@ -370,12 +382,12 @@ jobs:
               );
               gradle = gradle.replace(
                 /(buildTypes\s*\{[\s\S]*?debug\s*\{)/,
-                `$1\n            buildConfigField "boolean", "STRICT_INTEGRITY", "false"`
+                `$1\n            if (System.getenv("VELOPLAYER_DEBUG_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.debug\n            }\n            buildConfigField "boolean", "STRICT_INTEGRITY", "false"`
               );
               if (!/buildTypes\s*\{[\s\S]*?debug\s*\{/.test(gradle)) {
                 gradle = gradle.replace(
                   /(buildTypes\s*\{)/,
-                  `$1\n        debug {\n            buildConfigField "boolean", "STRICT_INTEGRITY", "false"\n        }`
+                  `$1\n        debug {\n            if (System.getenv("VELOPLAYER_DEBUG_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.debug\n            }\n            buildConfigField "boolean", "STRICT_INTEGRITY", "false"\n        }`
                 );
               }
               if (!/release\s*\{[\s\S]*?proguardFiles/.test(gradle)) {
@@ -444,13 +456,14 @@ jobs:
           [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
           [ -n "$ANDROID_KEY_ALIAS" ] && SET_COUNT=$((SET_COUNT+1))
           [ -n "$ANDROID_KEY_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
+          DBG_KS="${VELOPLAYER_DEBUG_KEYSTORE_PATH:-$HOME/.android/debug.keystore}"
           if [ "$SET_COUNT" -eq 4 ]; then
             KS_FILE="$RUNNER_TEMP/veloplayer-release.keystore"
             CLEAN_B64="$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | sed -e 's/^data:[^,]*,//' -e 's/^["'\'']//' -e 's/["'\'']$//' | tr -d '[:space:]')"
             DECODE_OK=0
             if [ -n "$CLEAN_B64" ] && printf '%s' "$CLEAN_B64" | base64 -d > "$KS_FILE" 2>/dev/null && [ -s "$KS_FILE" ]; then
               KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" 2>&1 || true)"
-              CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+              CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
               if [ -n "$CERT_SHA256" ]; then
                 DECODE_OK=1
               fi
@@ -466,30 +479,30 @@ jobs:
               rm -f "$KS_FILE"
               echo "::warning::O secret ANDROID_KEYSTORE_BASE64 (ou senha/alias) esta invalido no GitHub. Gerando APK com o debug.keystore persistente em cache para nao travar o build. Corrija os secrets no GitHub para ativar assinatura release."
               echo "signed_release=false" >> "$GITHUB_OUTPUT"
-              KT_DBG="$(keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)"
-              DBG_SHA256="$(printf '%s\n' "$KT_DBG" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+              KT_DBG="$(keytool -J-Duser.language=en -list -v -keystore "$DBG_KS" -storepass android -alias androiddebugkey 2>&1 || true)"
+              DBG_SHA256="$(printf '%s\n' "$KT_DBG" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
               echo "VELOPLAYER_EXPECTED_CERT_SHA256=$DBG_SHA256" >> "$GITHUB_ENV"
               if [ -n "$DBG_SHA256" ]; then
-                echo "Pinned debug cert SHA-256: $DBG_SHA256"
+                echo "Pinned debug cert SHA-256 ($DBG_KS): $DBG_SHA256"
               fi
             fi
           elif [ "$SET_COUNT" -gt 0 ]; then
             echo "::warning::Apenas $SET_COUNT de 4 secrets de assinatura foram definidos. Usando o debug.keystore persistente em cache."
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
-            KT_DBG="$(keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)"
-            DBG_SHA256="$(printf '%s\n' "$KT_DBG" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+            KT_DBG="$(keytool -J-Duser.language=en -list -v -keystore "$DBG_KS" -storepass android -alias androiddebugkey 2>&1 || true)"
+            DBG_SHA256="$(printf '%s\n' "$KT_DBG" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
             echo "VELOPLAYER_EXPECTED_CERT_SHA256=$DBG_SHA256" >> "$GITHUB_ENV"
             if [ -n "$DBG_SHA256" ]; then
-              echo "Pinned debug cert SHA-256: $DBG_SHA256"
+              echo "Pinned debug cert SHA-256 ($DBG_KS): $DBG_SHA256"
             fi
           else
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
             echo "No release keystore secrets set — using persistent cached debug keystore."
-            KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)"
-            CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+            KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore "$DBG_KS" -storepass android -alias androiddebugkey 2>&1 || true)"
+            CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
             echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
             if [ -n "$CERT_SHA256" ]; then
-              echo "Pinned debug cert SHA-256: $CERT_SHA256"
+              echo "Pinned debug cert SHA-256 ($DBG_KS): $CERT_SHA256"
             else
               echo "::warning::Nao foi possivel extrair SHA256 do debug.keystore."
             fi
