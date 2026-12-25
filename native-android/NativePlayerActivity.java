@@ -82,11 +82,13 @@ public class NativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_EPG_NEXT = "veloplayer_extra_epg_next";
     public static final String EXTRA_EPG_NEXT_TIME = "veloplayer_extra_epg_next_time";
     public static final String EXTRA_EPG_PROGRESS = "veloplayer_extra_epg_progress";
+    public static final String EXTRA_EPG_SCHEDULE_JSON = "veloplayer_extra_epg_schedule_json";
     public static final String EXTRA_IS_LIVE = "veloplayer_extra_is_live";
     public static final String EXTRA_PRESENCE_COMMIT_URL = "veloplayer_extra_presence_commit_url";
     public static final String EXTRA_PRESENCE_DOC_NAME = "veloplayer_extra_presence_doc_name";
     public static final String EXTRA_PRESENCE_SESSION_START_MS = "veloplayer_extra_presence_session_start_ms";
     private static final long PRESENCE_INTERVAL_MS = 45000L;
+    private static final long EPG_TICK_INTERVAL_MS = 5000L;
 
     private static final int[] RESIZE_MODES = new int[] {
             AspectRatioFrameLayout.RESIZE_MODE_FILL,
@@ -123,6 +125,13 @@ public class NativePlayerActivity extends AppCompatActivity {
     private LinearLayout topBar;
     private LinearLayout bottomHudContainer;
     private LinearLayout epgBottomBar;
+    private LinearLayout epgNowRow;
+    private TextView epgNowTitleView;
+    private TextView epgNowTimeView;
+    private LinearLayout epgProgressLine;
+    private View epgProgressFillView;
+    private View epgProgressRestView;
+    private TextView epgNextView;
     private LinearLayout loadingOverlay;
     private LinearLayout errorOverlay;
     private TextView errorMessageView;
@@ -162,6 +171,29 @@ public class NativePlayerActivity extends AppCompatActivity {
     private boolean streamIsLive = false;
     private int resizeModeIndex = 0;
     private long savedPositionMs = 0L;
+
+    private static class EpgSlot {
+        final String title;
+        final long startMs;
+        final long stopMs;
+
+        EpgSlot(String title, long startMs, long stopMs) {
+            this.title = title;
+            this.startMs = startMs;
+            this.stopMs = stopMs;
+        }
+    }
+
+    private final List<EpgSlot> epgSchedule = new ArrayList<>();
+    private final Runnable epgTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            updateEpgDisplay();
+            if (!epgSchedule.isEmpty() && !isFinishing() && !isDestroyed()) {
+                hudHandler.postDelayed(this, EPG_TICK_INTERVAL_MS);
+            }
+        }
+    };
 
     private String presenceCommitUrl = "";
     private String presenceDocName = "";
@@ -211,6 +243,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         streamEpgProgress = intent != null
                 ? Math.max(0, Math.min(100, intent.getIntExtra(EXTRA_EPG_PROGRESS, 0)))
                 : 0;
+        String rawScheduleJson = intent != null ? intent.getStringExtra(EXTRA_EPG_SCHEDULE_JSON) : null;
+        parseEpgScheduleJson(rawScheduleJson);
         streamIsLive = intent != null && intent.getBooleanExtra(EXTRA_IS_LIVE, false);
         presenceCommitUrl = intent != null && intent.getStringExtra(EXTRA_PRESENCE_COMMIT_URL) != null
                 ? intent.getStringExtra(EXTRA_PRESENCE_COMMIT_URL).trim()
@@ -578,7 +612,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         );
         bottomHudContainer.setLayoutParams(bottomContainerParams);
 
-        if (!streamEpgNow.isEmpty() || !streamEpgNext.isEmpty()) {
+        if (!streamEpgNow.isEmpty() || !streamEpgNext.isEmpty() || !epgSchedule.isEmpty()) {
             epgBottomBar = new LinearLayout(this);
             epgBottomBar.setOrientation(LinearLayout.VERTICAL);
             epgBottomBar.setPadding(dp(16), dp(10), dp(16), dp(10));
@@ -594,85 +628,76 @@ public class NativePlayerActivity extends AppCompatActivity {
             epgParams.setMargins(0, 0, 0, dp(10));
             epgBottomBar.setLayoutParams(epgParams);
 
-            if (!streamEpgNow.isEmpty()) {
-                LinearLayout nowRow = new LinearLayout(this);
-                nowRow.setOrientation(LinearLayout.HORIZONTAL);
-                nowRow.setGravity(Gravity.CENTER_VERTICAL);
+            epgNowRow = new LinearLayout(this);
+            epgNowRow.setOrientation(LinearLayout.HORIZONTAL);
+            epgNowRow.setGravity(Gravity.CENTER_VERTICAL);
 
-                TextView nowText = new TextView(this);
-                nowText.setText("Agora · " + streamEpgNow);
-                nowText.setTextColor(Color.WHITE);
-                nowText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                nowText.setTypeface(Typeface.DEFAULT_BOLD);
-                nowText.setMaxLines(1);
-                nowText.setEllipsize(TextUtils.TruncateAt.END);
-                nowRow.addView(nowText, new LinearLayout.LayoutParams(
-                        0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        1f
-                ));
+            epgNowTitleView = new TextView(this);
+            epgNowTitleView.setTextColor(Color.WHITE);
+            epgNowTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            epgNowTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+            epgNowTitleView.setMaxLines(1);
+            epgNowTitleView.setEllipsize(TextUtils.TruncateAt.END);
+            epgNowRow.addView(epgNowTitleView, new LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+            ));
 
-                if (!streamEpgNowTime.isEmpty()) {
-                    TextView nowTimeView = new TextView(this);
-                    nowTimeView.setText(streamEpgNowTime);
-                    nowTimeView.setTextColor(Color.rgb(125, 211, 252));
-                    nowTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                    nowTimeView.setTypeface(Typeface.MONOSPACE);
-                    LinearLayout.LayoutParams ntParams = new LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                    );
-                    ntParams.setMarginStart(dp(10));
-                    nowTimeView.setLayoutParams(ntParams);
-                    nowRow.addView(nowTimeView);
-                }
-                epgBottomBar.addView(nowRow);
+            epgNowTimeView = new TextView(this);
+            epgNowTimeView.setTextColor(Color.rgb(125, 211, 252));
+            epgNowTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            epgNowTimeView.setTypeface(Typeface.MONOSPACE);
+            LinearLayout.LayoutParams ntParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            ntParams.setMarginStart(dp(10));
+            epgNowTimeView.setLayoutParams(ntParams);
+            epgNowRow.addView(epgNowTimeView);
+            epgBottomBar.addView(epgNowRow);
 
-                // Sleek cyan EPG progress bar
-                LinearLayout.LayoutParams barRowParams = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(3)
-                );
-                barRowParams.setMargins(0, dp(6), 0, 0);
-                View fill = new View(this);
-                fill.setBackground(roundedBg(Color.rgb(56, 189, 248), 3, Color.TRANSPARENT));
-                LinearLayout progressLine = new LinearLayout(this);
-                progressLine.setOrientation(LinearLayout.HORIZONTAL);
-                progressLine.setBackground(roundedBg(Color.argb(55, 255, 255, 255), 3, Color.TRANSPARENT));
-                progressLine.setLayoutParams(barRowParams);
-                progressLine.setWeightSum(100f);
-                progressLine.addView(fill, new LinearLayout.LayoutParams(
-                        0,
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        Math.max(2f, (float) streamEpgProgress)
-                ));
-                View rest = new View(this);
-                progressLine.addView(rest, new LinearLayout.LayoutParams(
-                        0,
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        Math.max(0f, 100f - Math.max(2f, (float) streamEpgProgress))
-                ));
-                epgBottomBar.addView(progressLine);
-            }
+            // Sleek cyan EPG progress bar (updated live by epgTickRunnable)
+            LinearLayout.LayoutParams barRowParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(3)
+            );
+            barRowParams.setMargins(0, dp(6), 0, 0);
+            epgProgressFillView = new View(this);
+            epgProgressFillView.setBackground(roundedBg(Color.rgb(56, 189, 248), 3, Color.TRANSPARENT));
+            epgProgressLine = new LinearLayout(this);
+            epgProgressLine.setOrientation(LinearLayout.HORIZONTAL);
+            epgProgressLine.setBackground(roundedBg(Color.argb(55, 255, 255, 255), 3, Color.TRANSPARENT));
+            epgProgressLine.setLayoutParams(barRowParams);
+            epgProgressLine.setWeightSum(100f);
+            epgProgressLine.addView(epgProgressFillView, new LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    Math.max(2f, (float) streamEpgProgress)
+            ));
+            epgProgressRestView = new View(this);
+            epgProgressLine.addView(epgProgressRestView, new LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    Math.max(0f, 100f - Math.max(2f, (float) streamEpgProgress))
+            ));
+            epgBottomBar.addView(epgProgressLine);
 
-            if (!streamEpgNext.isEmpty()) {
-                TextView nextView = new TextView(this);
-                String nextPrefix = streamEpgNextTime.isEmpty() ? "A seguir · " : "A seguir (" + streamEpgNextTime + ") · ";
-                nextView.setText(nextPrefix + streamEpgNext);
-                nextView.setTextColor(Color.rgb(148, 163, 184));
-                nextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                nextView.setMaxLines(1);
-                nextView.setEllipsize(TextUtils.TruncateAt.END);
-                LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                );
-                nextParams.setMargins(0, dp(5), 0, 0);
-                nextView.setLayoutParams(nextParams);
-                epgBottomBar.addView(nextView);
-            }
+            epgNextView = new TextView(this);
+            epgNextView.setTextColor(Color.rgb(148, 163, 184));
+            epgNextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            epgNextView.setMaxLines(1);
+            epgNextView.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            nextParams.setMargins(0, dp(5), 0, 0);
+            epgNextView.setLayoutParams(nextParams);
+            epgBottomBar.addView(epgNextView);
 
             bottomHudContainer.addView(epgBottomBar);
+            updateEpgDisplay();
         }
 
         // Sleek futuristic control dock: Play/Pause + Volume − / % / + + Mute (+ optional VOD seek −10s / +10s)
@@ -857,6 +882,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         updateVolumeDisplay();
         updateVodTimeLabel();
+        updateEpgDisplay();
         hudHandler.removeCallbacks(progressTickRunnable);
         if (!streamIsLive) {
             hudHandler.postDelayed(progressTickRunnable, 1000);
@@ -1492,6 +1518,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         probeGeneration++;
         hudHandler.removeCallbacks(hideHudRunnable);
         hudHandler.removeCallbacks(progressTickRunnable);
+        hudHandler.removeCallbacks(epgTickRunnable);
         if (player != null) {
             if (!player.isCurrentMediaItemLive()) {
                 savedPositionMs = Math.max(0L, player.getCurrentPosition());
@@ -1504,6 +1531,124 @@ public class NativePlayerActivity extends AppCompatActivity {
             player.release();
             player = null;
         }
+    }
+
+    private void parseEpgScheduleJson(String rawJson) {
+        epgSchedule.clear();
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return;
+        }
+        try {
+            JSONArray arr = new JSONArray(rawJson);
+            int max = Math.min(arr.length(), 12);
+            for (int i = 0; i < max; i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                String title = obj.optString("title", "").trim();
+                long startMs = obj.optLong("startMs", 0L);
+                long stopMs = obj.optLong("stopMs", 0L);
+                if (!title.isEmpty() && startMs > 0L && stopMs > startMs) {
+                    epgSchedule.add(new EpgSlot(title, startMs, stopMs));
+                }
+            }
+        } catch (Exception ignored) {
+            // Keep static EPG fallback strings if JSON is malformed
+        }
+    }
+
+    private String formatClockHm(long ms) {
+        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
+        return fmt.format(new Date(ms));
+    }
+
+    private void updateEpgDisplay() {
+        if (epgBottomBar == null) {
+            return;
+        }
+        String nowTitle = streamEpgNow;
+        String nowTime = streamEpgNowTime;
+        String nextTitle = streamEpgNext;
+        String nextTime = streamEpgNextTime;
+        int progress = streamEpgProgress;
+
+        if (!epgSchedule.isEmpty()) {
+            long nowMs = System.currentTimeMillis();
+            EpgSlot current = null;
+            EpgSlot next = null;
+            for (EpgSlot slot : epgSchedule) {
+                if (slot.startMs <= nowMs && slot.stopMs > nowMs) {
+                    current = slot;
+                } else if (slot.startMs > nowMs && next == null) {
+                    next = slot;
+                }
+            }
+            nowTitle = current != null ? current.title : "";
+            nowTime = current != null ? formatClockHm(current.startMs) + " – " + formatClockHm(current.stopMs) : "";
+            nextTitle = next != null ? next.title : "";
+            nextTime = next != null ? formatClockHm(next.startMs) : "";
+            if (current != null) {
+                long duration = Math.max(1L, current.stopMs - current.startMs);
+                progress = (int) Math.max(0L, Math.min(100L, ((nowMs - current.startMs) * 100L) / duration));
+            } else {
+                progress = 0;
+            }
+        }
+
+        boolean hasNow = !nowTitle.isEmpty();
+        boolean hasNext = !nextTitle.isEmpty();
+        if (!hasNow && !hasNext) {
+            epgBottomBar.setVisibility(View.GONE);
+            return;
+        }
+        epgBottomBar.setVisibility(View.VISIBLE);
+
+        if (epgNowRow != null && epgNowTitleView != null && epgNowTimeView != null) {
+            epgNowRow.setVisibility(hasNow ? View.VISIBLE : View.GONE);
+            if (hasNow) {
+                epgNowTitleView.setText("Agora · " + nowTitle);
+                if (!nowTime.isEmpty()) {
+                    epgNowTimeView.setText(nowTime);
+                    epgNowTimeView.setVisibility(View.VISIBLE);
+                } else {
+                    epgNowTimeView.setVisibility(View.GONE);
+                }
+            }
+        }
+
+        if (epgProgressLine != null && epgProgressFillView != null && epgProgressRestView != null) {
+            epgProgressLine.setVisibility(hasNow ? View.VISIBLE : View.GONE);
+            if (hasNow) {
+                float fillWeight = Math.max(2f, Math.min(100f, (float) progress));
+                float restWeight = Math.max(0f, 100f - fillWeight);
+                LinearLayout.LayoutParams fp = (LinearLayout.LayoutParams) epgProgressFillView.getLayoutParams();
+                LinearLayout.LayoutParams rp = (LinearLayout.LayoutParams) epgProgressRestView.getLayoutParams();
+                if (fp != null && rp != null && (fp.weight != fillWeight || rp.weight != restWeight)) {
+                    fp.weight = fillWeight;
+                    rp.weight = restWeight;
+                    epgProgressFillView.setLayoutParams(fp);
+                    epgProgressRestView.setLayoutParams(rp);
+                }
+            }
+        }
+
+        if (epgNextView != null) {
+            epgNextView.setVisibility(hasNext ? View.VISIBLE : View.GONE);
+            if (hasNext) {
+                String prefix = nextTime.isEmpty() ? "A seguir · " : "A seguir (" + nextTime + ") · ";
+                epgNextView.setText(prefix + nextTitle);
+            }
+        }
+    }
+
+    private void startEpgTickLoop() {
+        hudHandler.removeCallbacks(epgTickRunnable);
+        if (!epgSchedule.isEmpty()) {
+            hudHandler.post(epgTickRunnable);
+        }
+    }
+
+    private void stopEpgTickLoop() {
+        hudHandler.removeCallbacks(epgTickRunnable);
     }
 
     private void startPresenceHeartbeatLoop() {
@@ -1588,6 +1733,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         super.onStart();
         initPlayer();
         startPresenceHeartbeatLoop();
+        startEpgTickLoop();
     }
 
     @Override
@@ -1599,12 +1745,14 @@ public class NativePlayerActivity extends AppCompatActivity {
             initPlayer();
         }
         startPresenceHeartbeatLoop();
+        startEpgTickLoop();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         stopPresenceHeartbeatLoop();
+        stopEpgTickLoop();
         hudHandler.removeCallbacks(hideHudRunnable);
         hudHandler.removeCallbacks(progressTickRunnable);
         if (player != null) {
@@ -1616,12 +1764,14 @@ public class NativePlayerActivity extends AppCompatActivity {
     protected void onStop() {
         super.onStop();
         stopPresenceHeartbeatLoop();
+        stopEpgTickLoop();
         releasePlayer();
     }
 
     @Override
     protected void onDestroy() {
         stopPresenceHeartbeatLoop();
+        stopEpgTickLoop();
         releasePlayer();
         super.onDestroy();
     }

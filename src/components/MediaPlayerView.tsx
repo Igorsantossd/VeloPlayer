@@ -323,6 +323,16 @@ export function MediaPlayerView({
         presenceTarget = null;
       }
     }
+    const epgSchedule = isLive
+      ? [...(epgInfo?.now ? [epgInfo.now] : []), ...(epgInfo?.upcoming ?? [])]
+          .slice(0, 8)
+          .map((prog) => ({
+            title: prog.title.slice(0, 140),
+            startMs: prog.startMs,
+            stopMs: prog.stopMs,
+          }))
+      : [];
+    const epgScheduleJson = epgSchedule.length > 0 ? JSON.stringify(epgSchedule) : '';
     try {
       await playWithNativeExoPlayer({
         url: item.url,
@@ -334,6 +344,7 @@ export function MediaPlayerView({
         epgNext: epgInfo?.next?.title ?? '',
         epgNextTime,
         epgProgress: epgInfo?.progressPct ?? 0,
+        epgScheduleJson,
         isLive,
         presenceCommitUrl: presenceTarget?.commitUrl,
         presenceDocName: presenceTarget?.docName,
@@ -398,15 +409,24 @@ export function MediaPlayerView({
     setViewMode(layoutTheme === 'hub' ? 'hub' : 'catalog');
   }, [layoutTheme]);
 
-  // Keep clock and EPG progress bars accurate every 30s
+  // Keep clock and EPG progress bars live in real time
   useEffect(() => {
-    const id = window.setInterval(() => {
+    const syncNow = () => {
       const now = new Date();
       setClockNow(now);
       setEpgTickMs(now.getTime());
-    }, 30000);
-    return () => window.clearInterval(id);
-  }, []);
+    };
+    const intervalMs = activeItem || epgGuideOpen ? 1000 : 5000;
+    const id = window.setInterval(syncNow, intervalMs);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') syncNow();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [activeItem, epgGuideOpen]);
 
   const loadEpgFeed = async (options?: {
     overrideHeaderEpg?: string;
@@ -436,6 +456,12 @@ export function MediaPlayerView({
   useEffect(() => {
     if (items.length === 0) return;
     void loadEpgFeed();
+    const refreshTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadEpgFeed({ forceRefresh: true });
+      }
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(refreshTimer);
   }, [branding.epgUrl, m3uHeaderEpgUrl, activePlaylistUrl, items.length > 0]);
 
   // External trigger from top header "Avisos" button

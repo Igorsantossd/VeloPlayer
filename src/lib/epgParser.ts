@@ -30,7 +30,7 @@ const EPG_WINDOW_PAST_MS = 30 * 60 * 1000; // keep recently ended up to 30m
 const EPG_WINDOW_FUTURE_MS = 24 * 60 * 60 * 1000; // next 24h
 const MAX_PROGRAMS_PER_CHANNEL = 12; // prevents huge dumps from truncating M–Z channels
 const MAX_TOTAL_PROGRAMS = 100000;
-const EPG_CACHE_TTL_MS = 20 * 60 * 1000; // 20 min in-memory cache
+const EPG_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min in-memory cache
 const epgCache = new Map<string, EpgIndex>();
 
 function decodeXmlEntities(text: string): string {

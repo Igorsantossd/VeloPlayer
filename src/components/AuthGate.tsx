@@ -4,7 +4,6 @@ import {
   formatAuthError,
   loginAdminAccount,
   resolveResellerAuthEmail,
-  sendAdminPasswordReset,
 } from '../lib/firebase';
 import type { DeviceIdentity } from '../lib/deviceIdentity';
 import { ACCENT_PRESETS } from '../types';
@@ -17,17 +16,14 @@ interface AuthGateProps {
   adminOnly?: boolean;
 }
 
-type AuthMode = 'login' | 'reset';
 type AccessRoleTab = 'admin' | 'branch' | 'reseller';
 
 export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false }: AuthGateProps) {
-  const [mode, setMode] = useState<AuthMode>('login');
   const [roleTab, setRoleTab] = useState<AccessRoleTab>('admin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [backdropFailed, setBackdropFailed] = useState(false);
   const [copiedField, setCopiedField] = useState<'mac' | 'key' | 'both' | null>(null);
 
@@ -46,9 +42,8 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setNotice('');
 
-    if (mode !== 'reset' && password.length < 6) {
+    if (password.length < 6) {
       setError('A senha deve ter pelo menos 6 caracteres.');
       return;
     }
@@ -65,18 +60,7 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
         );
         return;
       }
-      if (mode === 'login') {
-        await loginAdminAccount(authEmail, password);
-      } else {
-        if (!email.includes('@')) {
-          setError(
-            'Contas com usuário curto devem ter a senha redefinida pelo administrador.',
-          );
-          return;
-        }
-        await sendAdminPasswordReset(authEmail);
-        setNotice('Link de redefinição de senha enviado para o seu e-mail.');
-      }
+      await loginAdminAccount(authEmail, password);
     } catch (err) {
       setError(formatAuthError(err));
     } finally {
@@ -226,37 +210,29 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
               />
             </div>
 
-            {mode !== 'reset' && (
-              <div>
-                <label
-                  htmlFor="admin-apk-password"
-                  className="block text-xs font-medium text-slate-300 mb-1"
-                >
-                  Senha
-                </label>
-                <input
-                  id="admin-apk-password"
-                  type="password"
-                  required
-                  minLength={6}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Digite sua senha"
-                  className="w-full min-h-[44px] bg-[#040914]/95 border border-sky-400/20 focus:border-sky-400/60 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none vp-smooth"
-                />
-              </div>
-            )}
+            <div>
+              <label
+                htmlFor="admin-apk-password"
+                className="block text-xs font-medium text-slate-300 mb-1"
+              >
+                Senha
+              </label>
+              <input
+                id="admin-apk-password"
+                type="password"
+                required
+                minLength={6}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Digite sua senha"
+                className="w-full min-h-[44px] bg-[#040914]/95 border border-sky-400/20 focus:border-sky-400/60 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none vp-smooth"
+              />
+            </div>
 
             {error && (
               <p className="text-xs text-rose-400 leading-relaxed" role="alert">
                 {error}
-              </p>
-            )}
-
-            {notice && (
-              <p className="text-xs text-emerald-400 leading-relaxed" role="status">
-                {notice}
               </p>
             )}
 
@@ -268,40 +244,12 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
               <LogIn className="w-4 h-4" />
               {submitting
                 ? 'Aguarde...'
-                : mode === 'reset'
-                  ? 'Enviar link de recuperação'
-                  : roleTab === 'branch'
-                    ? 'Entrar na filial'
-                    : roleTab === 'reseller'
-                      ? 'Entrar na revenda'
-                      : 'Entrar no painel'}
+                : roleTab === 'branch'
+                  ? 'Entrar na filial'
+                  : roleTab === 'reseller'
+                    ? 'Entrar na revenda'
+                    : 'Entrar no painel'}
             </button>
-
-            {mode === 'login' ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('reset');
-                  setError('');
-                  setNotice('');
-                }}
-                className="w-full min-h-[38px] text-center text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
-              >
-                Esqueci minha senha
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                  setNotice('');
-                }}
-                className="w-full min-h-[38px] text-center text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
-              >
-                Voltar para entrar
-              </button>
-            )}
           </form>
         </div>
       </div>
@@ -462,37 +410,29 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
                   />
                 </div>
 
-                {mode !== 'reset' && (
-                  <div>
-                    <label
-                      htmlFor="admin-password"
-                      className="block text-xs font-medium text-slate-300 mb-1"
-                    >
-                      Senha
-                    </label>
-                    <input
-                      id="admin-password"
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Digite sua senha"
-                      className="w-full min-h-[44px] bg-[#040914]/95 border border-sky-400/20 focus:border-sky-400/60 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none vp-smooth"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label
+                    htmlFor="admin-password"
+                    className="block text-xs font-medium text-slate-300 mb-1"
+                  >
+                    Senha
+                  </label>
+                  <input
+                    id="admin-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Digite sua senha"
+                    className="w-full min-h-[44px] bg-[#040914]/95 border border-sky-400/20 focus:border-sky-400/60 rounded-xl px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none vp-smooth"
+                  />
+                </div>
 
                 {error && (
                   <p className="text-xs text-rose-400 leading-relaxed" role="alert">
                     {error}
-                  </p>
-                )}
-
-                {notice && (
-                  <p className="text-xs text-emerald-400 leading-relaxed" role="status">
-                    {notice}
                   </p>
                 )}
 
@@ -504,40 +444,12 @@ export function AuthGate({ deviceIdentity, onOpenDevicePlayer, adminOnly = false
                   <LogIn className="w-4 h-4" />
                   {submitting
                     ? 'Aguarde...'
-                    : mode === 'reset'
-                      ? 'Enviar link de recuperação'
-                      : roleTab === 'branch'
-                        ? 'Entrar na filial'
-                        : roleTab === 'reseller'
-                          ? 'Entrar na revenda'
-                          : 'Entrar no painel'}
+                    : roleTab === 'branch'
+                      ? 'Entrar na filial'
+                      : roleTab === 'reseller'
+                        ? 'Entrar na revenda'
+                        : 'Entrar no painel'}
                 </button>
-
-                {mode === 'login' ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('reset');
-                      setError('');
-                      setNotice('');
-                    }}
-                    className="w-full text-center text-xs text-slate-400 hover:text-slate-200 cursor-pointer pt-1"
-                  >
-                    Esqueci minha senha
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('login');
-                      setError('');
-                      setNotice('');
-                    }}
-                    className="w-full text-center text-xs text-slate-400 hover:text-slate-200 cursor-pointer pt-1"
-                  >
-                    Voltar para entrar
-                  </button>
-                )}
               </form>
 
               <div className="flex items-start gap-2 pt-3 text-xs text-slate-400 border-t border-sky-400/15">

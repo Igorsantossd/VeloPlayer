@@ -501,6 +501,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "resellerId", "username", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "DeviceIpBinding": {
+      "title": "DeviceIpBinding",
+      "description": "Vínculo de recuperação automática por hash SHA-256 do IP público para restaurar MAC e Chave cadastrados após reinstalação ou atualização limpa.",
+      "type": "object",
+      "properties": {
+        "macAddress": { "type": "string" },
+        "deviceKey": { "type": "string" },
+        "lookupHash": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["macAddress", "deviceKey", "lookupHash", "ownerId", "updatedAt"]
     }
   },
   "auth": {
@@ -578,6 +591,10 @@
     "/resellerMembers/{resellerUid}": {
       "schema": { "$ref": "#/entities/ResellerMember" },
       "description": "Controle de acesso RBAC das contas de revendedores (somente leitura própria ou pelo dono)."
+    },
+    "/deviceIpBindings/{ipHash}": {
+      "schema": { "$ref": "#/entities/DeviceIpBinding" },
+      "description": "Mapeamento hash-keyed (sem listagem) para recuperação automática do MAC cadastrado pelo IP público do aparelho."
     }
   }
 }

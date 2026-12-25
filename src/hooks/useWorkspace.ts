@@ -68,7 +68,9 @@ import {
   type WorkspaceBranding,
 } from '../types';
 import {
+  bindDeviceIpToIdentity,
   compilePublicSecurityPolicy,
+  isRecoverablePublicIp,
   isValidIpRuleValue,
   normalizeIpRuleValue,
 } from '../lib/ipSecurity';
@@ -828,6 +830,53 @@ export function useWorkspace() {
       // Non-fatal background sync
     });
   }, [uid, emailVerified, branding, mercadoPagoConfig, defaultPixApiBase]);
+
+  // Backfill IP -> MAC bindings from recent allowed access logs so previously
+  // installed devices can automatically recover their registered MAC after a clean reinstall
+  const ipBindingBackfillRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!uid || !emailVerified || isBranchSession) return;
+    if (devices.length === 0 || accessLogs.length === 0) return;
+
+    const activeByMac = new Map<string, ClientDevice>();
+    for (const dev of devices) {
+      if (dev.status !== 'active') continue;
+      const mac = normalizeMacInput(dev.macAddress);
+      if (mac && !activeByMac.has(mac)) {
+        activeByMac.set(mac, dev);
+      }
+    }
+    if (activeByMac.size === 0) return;
+
+    const seenIps = new Set<string>();
+    const pending: Array<{ ip: string; device: ClientDevice }> = [];
+    for (const log of accessLogs) {
+      if (log.action !== 'allowed') continue;
+      const ip = (log.ip ?? '').trim();
+      if (!isRecoverablePublicIp(ip) || seenIps.has(ip)) continue;
+      const mac = normalizeMacInput(log.macAddress);
+      const device = activeByMac.get(mac);
+      if (!device) continue;
+      seenIps.add(ip);
+      const sig = `${ip}|${mac}|${device.deviceKey}`;
+      if (ipBindingBackfillRef.current.has(sig)) continue;
+      ipBindingBackfillRef.current.add(sig);
+      pending.push({ ip, device });
+      if (pending.length >= 15) break;
+    }
+
+    if (pending.length === 0) return;
+    void (async () => {
+      for (const item of pending) {
+        await bindDeviceIpToIdentity({
+          ip: item.ip,
+          ownerId: uid,
+          macAddress: item.device.macAddress,
+          deviceKey: item.device.deviceKey,
+        });
+      }
+    })();
+  }, [uid, emailVerified, isBranchSession, devices, accessLogs]);
 
   const effectiveBranding: WorkspaceBranding = {
     ...(branding ?? {

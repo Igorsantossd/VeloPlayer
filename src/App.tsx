@@ -40,15 +40,19 @@ import {
 import { auth, logoutAccount, resendVerificationMail } from './lib/firebase';
 import {
   getOrCreateDeviceIdentity,
+  persistRecoveredDeviceIdentity,
   resolvePersistentDeviceIdentity,
   type DeviceIdentity,
 } from './lib/deviceIdentity';
 import { fetchDeviceConfigByIdentity, sendDevicePresenceHeartbeat } from './lib/deviceSync';
 import {
+  bindDeviceIpToIdentity,
   evaluateAccessPolicy,
   fetchClientGeoInfo,
+  fetchDeviceIdentityByIp,
   fetchPublicOfferFromFirestore,
   fetchPublicSecurityPolicy,
+  isRecoverablePublicIp,
   recordMacAccessLog,
   type ClientGeoInfo,
 } from './lib/ipSecurity';
@@ -113,9 +117,11 @@ type SyncState = 'idle' | 'syncing' | 'linked' | 'unlinked' | 'error';
 function StandalonePlayerShell({
   deviceIdentity,
   deviceEnv,
+  onIdentityRecovered,
 }: {
   deviceIdentity: DeviceIdentity;
   deviceEnv: DeviceEnvironmentInfo;
+  onIdentityRecovered: (recovered: DeviceIdentity) => void;
 }) {
   const [syncState, setSyncState] = useState<SyncState>('idle');
   const [syncError, setSyncError] = useState('');
@@ -326,6 +332,83 @@ function StandalonePlayerShell({
     resolvedPolicyOwnerId,
     installedApp.versionName,
     nativeUpdaterAvailable,
+  ]);
+
+  // Automatic IP-based MAC recovery on startup when current MAC is unlinked
+  // (e.g., after reinstalling/updating the APK cleanly and losing the old generated MAC)
+  const ipRecoveryAttemptedRef = useRef<string>('');
+  useEffect(() => {
+    if (syncedConfig || syncState !== 'unlinked') return;
+    const ip = clientGeo?.ip?.trim() ?? '';
+    if (!isRecoverablePublicIp(ip)) return;
+    const attemptKey = `${ip}|${deviceIdentity.macAddress}`;
+    if (ipRecoveryAttemptedRef.current === attemptKey) return;
+    ipRecoveryAttemptedRef.current = attemptKey;
+
+    let active = true;
+    void (async () => {
+      const match = await fetchDeviceIdentityByIp(ip);
+      if (!active || !match) return;
+      if (
+        match.macAddress === deviceIdentity.macAddress &&
+        match.deviceKey === deviceIdentity.deviceKey
+      ) {
+        return;
+      }
+
+      const candidate: DeviceIdentity = {
+        macAddress: match.macAddress,
+        deviceKey: match.deviceKey,
+        isPersistent: true,
+        source: 'recovered',
+        osVersion: deviceIdentity.osVersion,
+        deviceModel: deviceIdentity.deviceModel,
+      };
+      const verified = await fetchDeviceConfigByIdentity(candidate);
+      if (!active || verified.state !== 'linked' || verified.config.status !== 'active') return;
+
+      const persisted = persistRecoveredDeviceIdentity(candidate);
+      onIdentityRecovered(persisted);
+      setSyncedConfig(verified.config);
+      setSyncState('linked');
+      setSyncError('');
+    })();
+    return () => {
+      active = false;
+    };
+  }, [
+    syncedConfig,
+    syncState,
+    clientGeo?.ip,
+    deviceIdentity.macAddress,
+    deviceIdentity.deviceKey,
+    deviceIdentity.osVersion,
+    deviceIdentity.deviceModel,
+    onIdentityRecovered,
+  ]);
+
+  // Keep IP -> MAC binding fresh whenever an active unlocked device is running
+  const ipBindingSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!isActiveAndUnlocked) return;
+    const ownerId = syncedConfig?.ownerId?.trim() ?? '';
+    const ip = clientGeo?.ip?.trim() ?? '';
+    if (!ownerId || !isRecoverablePublicIp(ip)) return;
+    const sig = `${ip}|${ownerId}|${deviceIdentity.macAddress}|${deviceIdentity.deviceKey}`;
+    if (ipBindingSigRef.current === sig) return;
+    ipBindingSigRef.current = sig;
+    void bindDeviceIpToIdentity({
+      ip,
+      ownerId,
+      macAddress: deviceIdentity.macAddress,
+      deviceKey: deviceIdentity.deviceKey,
+    });
+  }, [
+    isActiveAndUnlocked,
+    syncedConfig?.ownerId,
+    clientGeo?.ip,
+    deviceIdentity.macAddress,
+    deviceIdentity.deviceKey,
   ]);
 
   const rawFirstAccessBackdrop = (
@@ -1640,7 +1723,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       {IS_PLAYER_ONLY_APP ? (
-        <StandalonePlayerShell deviceIdentity={deviceIdentity} deviceEnv={deviceEnv} />
+        <StandalonePlayerShell
+          deviceIdentity={deviceIdentity}
+          deviceEnv={deviceEnv}
+          onIdentityRecovered={setDeviceIdentity}
+        />
       ) : (
         <AdminWorkspaceShell deviceIdentity={deviceIdentity} />
       )}

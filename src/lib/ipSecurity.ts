@@ -1,3 +1,4 @@
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   SCHEMA_LIMITS,
@@ -5,6 +6,9 @@ import {
   type IpRuleType,
   type PublicSecurityPolicy,
 } from '../types';
+import { computeDeviceLookupHash, computeIpLookupHash } from './deviceIdentity';
+import { db } from './firebase';
+import { normalizeMacInput } from './validators';
 
 export interface ClientGeoInfo {
   ip: string;
@@ -429,6 +433,159 @@ export async function recordMacAccessLog(params: {
     return res.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface DeviceIpBindingMatch {
+  macAddress: string;
+  deviceKey: string;
+  lookupHash: string;
+  ownerId: string;
+}
+
+export function isRecoverablePublicIp(ip: string): boolean {
+  const clean = ip.trim().toLowerCase();
+  if (!clean || clean === 'desconhecido') return false;
+  if (isValidIpv4(clean)) {
+    const parts = clean.split('.').map((p) => Number(p));
+    if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return false;
+    if (parts[0] === 169 && parts[1] === 254) return false;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return false;
+    if (parts[0] === 192 && parts[1] === 168) return false;
+    return true;
+  }
+  if (isValidIpv6(clean)) {
+    if (clean === '::1' || clean === '::' || clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export async function bindDeviceIpToIdentity(params: {
+  ip: string;
+  ownerId: string;
+  macAddress: string;
+  deviceKey: string;
+  lookupHash?: string;
+}): Promise<boolean> {
+  const cleanIp = params.ip.trim();
+  const cleanOwner = params.ownerId.trim();
+  const normalizedMac = normalizeMacInput(params.macAddress);
+  const normalizedKey = params.deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+
+  if (!isRecoverablePublicIp(cleanIp)) return false;
+  if (!cleanOwner || !/^[a-zA-Z0-9_-]+$/.test(cleanOwner)) return false;
+  if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(normalizedMac)) return false;
+  if (normalizedKey.length < 4 || normalizedKey.length > 20) return false;
+
+  const ipHash = await computeIpLookupHash(cleanIp);
+  const lookupHash =
+    params.lookupHash && /^[0-9a-f]{64}$/.test(params.lookupHash)
+      ? params.lookupHash
+      : await computeDeviceLookupHash(normalizedMac, normalizedKey);
+
+  const dbPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}`;
+  const docName = `${dbPath}/documents/deviceIpBindings/${ipHash}`;
+  const endpoint = `https://firestore.googleapis.com/v1/${dbPath}/documents:commit?key=${encodeURIComponent(
+    firebaseConfig.apiKey,
+  )}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal,
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docName,
+              fields: {
+                macAddress: { stringValue: normalizedMac },
+                deviceKey: { stringValue: normalizedKey },
+                lookupHash: { stringValue: lookupHash },
+                ownerId: { stringValue: cleanOwner },
+              },
+            },
+            updateTransforms: [
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ],
+      }),
+    });
+    if (res.ok) return true;
+  } catch {
+    // Fallback to Web SDK below
+  } finally {
+    clearTimeout(timer);
+  }
+
+  try {
+    await setDoc(doc(db, 'deviceIpBindings', ipHash), {
+      macAddress: normalizedMac,
+      deviceKey: normalizedKey,
+      lookupHash,
+      ownerId: cleanOwner,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchDeviceIdentityByIp(ip: string): Promise<DeviceIpBindingMatch | null> {
+  const cleanIp = ip.trim();
+  if (!isRecoverablePublicIp(cleanIp)) return null;
+
+  const ipHash = await computeIpLookupHash(cleanIp);
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId,
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId,
+  )}/documents/deviceIpBindings/${encodeURIComponent(ipHash)}?key=${encodeURIComponent(
+    firebaseConfig.apiKey,
+  )}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as FirestoreRestDoc;
+    const f = json.fields;
+    if (!f) return null;
+
+    const macAddress = normalizeMacInput(f.macAddress?.stringValue ?? '');
+    const deviceKey = (f.deviceKey?.stringValue ?? '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    const lookupHash = (f.lookupHash?.stringValue ?? '').trim().toLowerCase();
+    const ownerId = (f.ownerId?.stringValue ?? '').trim();
+
+    if (
+      !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(macAddress) ||
+      deviceKey.length < 4 ||
+      deviceKey.length > 20 ||
+      !/^[0-9a-f]{64}$/.test(lookupHash) ||
+      !/^[a-zA-Z0-9_-]+$/.test(ownerId)
+    ) {
+      return null;
+    }
+
+    return { macAddress, deviceKey, lookupHash, ownerId };
+  } catch {
+    return null;
   } finally {
     clearTimeout(timer);
   }

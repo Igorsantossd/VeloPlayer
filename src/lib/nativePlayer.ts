@@ -53,6 +53,7 @@ interface NativePlayerPluginBridge {
     epgNext?: string;
     epgNextTime?: string;
     epgProgress?: number;
+    epgScheduleJson?: string;
     isLive?: boolean;
     presenceCommitUrl?: string;
     presenceDocName?: string;
@@ -263,6 +264,7 @@ export async function playWithNativeExoPlayer(options: {
   epgNext?: string;
   epgNextTime?: string;
   epgProgress?: number;
+  epgScheduleJson?: string;
   isLive?: boolean;
   presenceCommitUrl?: string;
   presenceDocName?: string;
@@ -287,6 +289,7 @@ export async function playWithNativeExoPlayer(options: {
     epgNext: (options.epgNext ?? '').trim().slice(0, 140),
     epgNextTime: (options.epgNextTime ?? '').trim().slice(0, 40),
     epgProgress: safeProgress,
+    epgScheduleJson: (options.epgScheduleJson ?? '').slice(0, 16384),
     isLive: Boolean(options.isLive),
     presenceCommitUrl: options.presenceCommitUrl ?? '',
     presenceDocName: options.presenceDocName ?? '',

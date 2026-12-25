@@ -760,6 +760,10 @@ public class NativePlayerPlugin extends Plugin {
         String epgNext = call.getString("epgNext", "");
         String epgNextTime = call.getString("epgNextTime", "");
         int epgProgress = Math.max(0, Math.min(100, call.getInt("epgProgress", 0)));
+        String epgScheduleJson = call.getString("epgScheduleJson", "");
+        if (epgScheduleJson != null && epgScheduleJson.length() > 16384) {
+            epgScheduleJson = "";
+        }
         boolean isLive = Boolean.TRUE.equals(call.getBoolean("isLive", false));
         boolean coverFit = !Boolean.FALSE.equals(call.getBoolean("coverFit", true));
         String presenceCommitUrl = call.getString("presenceCommitUrl", "");
@@ -792,6 +796,7 @@ public class NativePlayerPlugin extends Plugin {
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT, epgNext != null ? epgNext : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT_TIME, epgNextTime != null ? epgNextTime : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_PROGRESS, epgProgress);
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_SCHEDULE_JSON, epgScheduleJson != null ? epgScheduleJson : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_IS_LIVE, isLive);
                 intent.putExtra(NativePlayerActivity.EXTRA_COVER_FIT, coverFit);
                 if (presenceCommitUrl != null && !presenceCommitUrl.trim().isEmpty()

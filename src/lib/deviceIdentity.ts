@@ -5,8 +5,9 @@ const DEVICE_MAC_KEY = 'veloplayer_device_mac_v1';
 const DEVICE_KEY_KEY = 'veloplayer_device_key_v1';
 const DEVICE_PERSISTENT_KEY = 'veloplayer_device_persistent_v1';
 const DEVICE_SOURCE_KEY = 'veloplayer_device_source_v1';
+const DEVICE_RECOVERED_KEY = 'veloplayer_device_recovered_v1';
 
-export type DeviceIdentitySource = 'hardware_mac' | 'android_id' | 'fingerprint' | 'local';
+export type DeviceIdentitySource = 'hardware_mac' | 'android_id' | 'fingerprint' | 'local' | 'recovered';
 
 export interface DeviceIdentity {
   macAddress: string;
@@ -28,6 +29,50 @@ function persistDeviceIdentityCache(identity: DeviceIdentity) {
   } catch {
     // Ignore restricted WebView storage errors
   }
+}
+
+export function getStoredRecoveredDeviceIdentity(): DeviceIdentity | null {
+  try {
+    if (localStorage.getItem(DEVICE_RECOVERED_KEY) !== '1') return null;
+    const mac = (localStorage.getItem(DEVICE_MAC_KEY) ?? '').trim().toUpperCase();
+    const key = (localStorage.getItem(DEVICE_KEY_KEY) ?? '').trim().toUpperCase();
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac) || key.length < 4) {
+      return null;
+    }
+    return {
+      macAddress: mac,
+      deviceKey: key,
+      isPersistent: true,
+      source: 'recovered',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function persistRecoveredDeviceIdentity(identity: {
+  macAddress: string;
+  deviceKey: string;
+  osVersion?: string;
+  deviceModel?: string;
+}): DeviceIdentity {
+  const normalizedMac = normalizeMacInput(identity.macAddress);
+  const normalizedKey = identity.deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  const recovered: DeviceIdentity = {
+    macAddress: normalizedMac,
+    deviceKey: normalizedKey,
+    isPersistent: true,
+    source: 'recovered',
+    osVersion: identity.osVersion,
+    deviceModel: identity.deviceModel,
+  };
+  persistDeviceIdentityCache(recovered);
+  try {
+    localStorage.setItem(DEVICE_RECOVERED_KEY, '1');
+  } catch {
+    // Ignore restricted WebView storage errors
+  }
+  return recovered;
 }
 
 function buildDeterministicBrowserIdentity(): DeviceIdentity {
@@ -109,7 +154,15 @@ export function getOrCreateDeviceIdentity(): DeviceIdentity {
 }
 
 export async function resolvePersistentDeviceIdentity(): Promise<DeviceIdentity | null> {
+  const recovered = getStoredRecoveredDeviceIdentity();
   const nativeId = await getNativeDeviceIdentity();
+  if (recovered) {
+    return {
+      ...recovered,
+      osVersion: nativeId?.osVersion,
+      deviceModel: nativeId?.deviceModel,
+    };
+  }
   if (!nativeId) return null;
   const resolved: DeviceIdentity = {
     macAddress: nativeId.macAddress,
@@ -222,6 +275,24 @@ export async function computeDeviceLookupHash(
   const normalizedKey = deviceKey.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
   const input = `${normalizedMac}:${normalizedKey}`;
   const data = new TextEncoder().encode(input);
+
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
+    try {
+      const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(hashBuffer))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      // Fallback below for restricted WebViews
+    }
+  }
+
+  return sha256FallbackHex(data);
+}
+
+export async function computeIpLookupHash(ip: string): Promise<string> {
+  const normalizedIp = ip.trim().toLowerCase().replace(/\s+/g, '');
+  const data = new TextEncoder().encode(`vp-ip:${normalizedIp}`);
 
   if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
     try {

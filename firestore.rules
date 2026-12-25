@@ -1011,6 +1011,41 @@ service cloud.firestore {
       allow delete: if isValidId(logId) && isVerified() && existing().ownerId == request.auth.uid;
     }
 
+    function isValidDeviceIpBinding(data) {
+      return data.keys().hasAll([
+          'macAddress', 'deviceKey', 'lookupHash', 'ownerId', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'macAddress', 'deviceKey', 'lookupHash', 'ownerId', 'updatedAt'
+        ])
+        && data.macAddress is string && data.macAddress.size() == 17
+        && data.macAddress.matches('^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
+        && data.deviceKey is string && data.deviceKey.size() >= 4 && data.deviceKey.size() <= 20
+        && data.deviceKey.matches('^[A-Z0-9\\-]+$')
+        && data.lookupHash is string && isValidHash(data.lookupHash)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.updatedAt is timestamp;
+    }
+
+    match /deviceIpBindings/{ipHash} {
+      allow get: if isValidHash(ipHash);
+      allow list: if false;
+      allow create: if isValidHash(ipHash)
+        && isValidDeviceIpBinding(incoming())
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(incoming().lookupHash))
+        && incoming().ownerId == get(/databases/$(database)/documents/deviceConfigs/$(incoming().lookupHash)).data.ownerId;
+      allow update: if isValidHash(ipHash)
+        && isValidDeviceIpBinding(incoming())
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/deviceConfigs/$(incoming().lookupHash))
+        && incoming().ownerId == get(/databases/$(database)/documents/deviceConfigs/$(incoming().lookupHash)).data.ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'macAddress', 'deviceKey', 'lookupHash', 'ownerId', 'updatedAt'
+        ]);
+      allow delete: if isValidHash(ipHash) && isVerified() && existing().ownerId == request.auth.uid;
+    }
+
     function isValidMercadoPagoConfig(data, ownerId) {
       return data.keys().hasAll([
           'ownerId', 'enabled', 'accessToken', 'publicKey', 'webhookSecret',
