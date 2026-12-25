@@ -1,4 +1,4 @@
-import { doc, getDoc } from 'firebase/firestore';
+import { Timestamp, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   SCHEMA_LIMITS,
@@ -26,7 +26,52 @@ interface FirestoreRestDoc {
 const VALID_ACCENTS: AccentKey[] = ['amber', 'emerald', 'sky', 'rose', 'teal', 'slate'];
 const VALID_LAYOUTS: LayoutTheme[] = ['hub', 'classic', 'compact'];
 
-export const ONLINE_THRESHOLD_MS = 4 * 60 * 1000; // 4 minutes window for 2-minute heartbeats
+export const ONLINE_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutes window for 45s-60s heartbeats
+
+// Tracks difference between server clock and local browser/device clock (serverMs - localMs)
+// so devices/browsers with a fast clock don't falsely display everyone as offline.
+let serverClockOffsetMs = 0;
+
+function updateServerClockOffset(response: Response | null, explicitServerIso?: string) {
+  let serverMs = 0;
+  if (explicitServerIso) {
+    const parsed = Date.parse(explicitServerIso);
+    if (Number.isFinite(parsed)) serverMs = parsed;
+  }
+  if (!serverMs && response) {
+    const dateHeader = response.headers.get('date');
+    if (dateHeader) {
+      const parsed = Date.parse(dateHeader);
+      if (Number.isFinite(parsed)) serverMs = parsed;
+    }
+  }
+  if (serverMs > 0) {
+    serverClockOffsetMs = serverMs - Date.now();
+  }
+}
+
+export function getServerNowMs(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
+export async function syncServerClockOnce(): Promise<void> {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(window.location.origin, {
+        method: 'HEAD',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      updateServerClockOffset(res);
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch {
+    // Non-fatal; fallback to local clock
+  }
+}
 
 function str(fields: Record<string, FirestoreRestValue>, key: string, fallback = ''): string {
   const val = fields[key]?.stringValue;
@@ -114,6 +159,7 @@ export async function fetchDeviceConfigByIdentity(
       cache: 'no-store',
       signal: controller.signal,
     });
+    updateServerClockOffset(response);
 
     if (response.status === 404) {
       return { state: 'unlinked' };
@@ -153,6 +199,26 @@ export async function fetchDeviceConfigByIdentity(
   }
 }
 
+export interface PresenceHeartbeatTarget {
+  commitUrl: string;
+  docName: string;
+  hash: string;
+}
+
+export async function buildPresenceHeartbeatTarget(
+  identity: DeviceIdentity,
+): Promise<PresenceHeartbeatTarget> {
+  const hash = await computeDeviceLookupHash(identity.macAddress, identity.deviceKey);
+  const dbPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}`;
+  return {
+    hash,
+    docName: `${dbPath}/documents/devicePresence/${hash}`,
+    commitUrl: `https://firestore.googleapis.com/v1/${dbPath}/documents:commit?key=${encodeURIComponent(
+      firebaseConfig.apiKey,
+    )}`,
+  };
+}
+
 export async function sendDevicePresenceHeartbeat(
   identity: DeviceIdentity,
   payload: {
@@ -161,24 +227,18 @@ export async function sendDevicePresenceHeartbeat(
     appMode?: 'player' | 'web';
   },
 ): Promise<boolean> {
-  const hash = await computeDeviceLookupHash(identity.macAddress, identity.deviceKey);
-  const nowMs = Date.now();
-  const startedMs = Math.min(payload.sessionStartedAtMs, nowMs);
-  const sessionMinutes = Math.max(0, Math.min(10080, Math.floor((nowMs - startedMs) / 60000)));
+  const target = await buildPresenceHeartbeatTarget(identity);
+  const serverNow = getServerNowMs();
+  const startedMs = Math.max(0, Math.min(payload.sessionStartedAtMs, serverNow));
+  const sessionMinutes = Math.max(0, Math.min(10080, Math.floor((serverNow - startedMs) / 60000)));
   const activeChannel = (payload.activeChannel ?? '').trim().slice(0, SCHEMA_LIMITS.ACTIVE_CHANNEL_MAX);
   const appMode = payload.appMode === 'web' ? 'web' : 'player';
-
-  const dbPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}`;
-  const docName = `${dbPath}/documents/devicePresence/${hash}`;
-  const endpoint = `https://firestore.googleapis.com/v1/${dbPath}/documents:commit?key=${encodeURIComponent(
-    firebaseConfig.apiKey,
-  )}`;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
 
   try {
-    const response = await fetch(endpoint, {
+    const response = await fetch(target.commitUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
@@ -187,7 +247,7 @@ export async function sendDevicePresenceHeartbeat(
         writes: [
           {
             update: {
-              name: docName,
+              name: target.docName,
               fields: {
                 sessionStartedAt: { timestampValue: new Date(startedMs).toISOString() },
                 sessionMinutes: { integerValue: String(sessionMinutes) },
@@ -205,11 +265,33 @@ export async function sendDevicePresenceHeartbeat(
         ],
       }),
     });
-    return response.ok;
+    if (response.ok) {
+      try {
+        const json = (await response.json()) as { commitTime?: string };
+        updateServerClockOffset(response, json?.commitTime);
+      } catch {
+        updateServerClockOffset(response);
+      }
+      return true;
+    }
   } catch {
-    return false;
+    // Fallback to Firestore Web SDK below
   } finally {
     clearTimeout(timeout);
+  }
+
+  // Fallback: write directly through Firestore SDK (handles retries & WebView quirks)
+  try {
+    await setDoc(doc(db, 'devicePresence', target.hash), {
+      lastSeenAt: serverTimestamp(),
+      sessionStartedAt: Timestamp.fromMillis(startedMs),
+      sessionMinutes,
+      activeChannel,
+      appMode,
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -231,8 +313,13 @@ export async function fetchDevicesPresence(
   devices: Pick<ClientDevice, 'id' | 'macAddress' | 'deviceKey'>[],
 ): Promise<Map<string, DevicePresenceRecord>> {
   const result = new Map<string, DevicePresenceRecord>();
-  const subset = devices.slice(0, 120);
-  const chunkSize = 12;
+  if (devices.length === 0) return result;
+
+  // Keep local browser clock calibrated against server once in a while so skewed clocks stay accurate
+  void syncServerClockOnce();
+
+  const subset = devices.slice(0, 250);
+  const chunkSize = 15;
 
   for (let i = 0; i < subset.length; i += chunkSize) {
     const chunk = subset.slice(i, i + chunkSize);
@@ -266,7 +353,7 @@ export async function fetchDevicesPresence(
 
 export function isPresenceOnline(
   record: DevicePresenceRecord | undefined,
-  nowMs = Date.now(),
+  nowMs = getServerNowMs(),
 ): boolean {
   if (!record || !record.lastSeenAtMs) return false;
   return nowMs - record.lastSeenAtMs <= ONLINE_THRESHOLD_MS;
@@ -281,7 +368,7 @@ export function formatMinutesPtBr(minutes: number): string {
   return rest > 0 ? `${hours}h ${rest}min` : `${hours}h`;
 }
 
-export function formatTimeAgoPtBr(lastSeenAtMs: number, nowMs = Date.now()): string {
+export function formatTimeAgoPtBr(lastSeenAtMs: number, nowMs = getServerNowMs()): string {
   if (!lastSeenAtMs) return 'nunca acessou';
   const diffMin = Math.max(0, Math.floor((nowMs - lastSeenAtMs) / 60000));
   if (diffMin < 1) return 'agora';

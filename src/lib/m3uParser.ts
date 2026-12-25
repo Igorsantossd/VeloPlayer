@@ -828,24 +828,24 @@ export async function fetchXtreamSeriesInfo(
     for (const [seasonKey, epList] of Object.entries(data.episodes)) {
       if (!Array.isArray(epList) || epList.length === 0) continue;
       const seasonNumber = Math.max(1, parseInt(seasonKey, 10) || 1);
-      const episodes: XtreamEpisode[] = epList
-        .map((ep, idx) => {
-          const id = ep.id != null ? String(ep.id).trim() : '';
-          if (!id) return null;
-          const ext = String(ep.container_extension || 'mp4').replace(/[^a-zA-Z0-9]/g, '') || 'mp4';
-          const episodeNum = Number(ep.episode_num) || idx + 1;
-          return {
-            id,
-            episodeNum,
-            title: String(ep.title || `Episódio ${episodeNum}`).trim().slice(0, 140),
-            url: `${creds.baseUrl}/series/${u}/${p}/${id}.${ext}`,
-            duration: ep.info?.duration ? String(ep.info.duration).trim().slice(0, 32) : undefined,
-            description: ep.info?.plot ? String(ep.info.plot).trim().slice(0, 800) : undefined,
-            cover: normalizeArtworkUrl(ep.info?.movie_image),
-            containerExtension: ext,
-          };
-        })
-        .filter((e): e is XtreamEpisode => Boolean(e));
+      const episodes: XtreamEpisode[] = [];
+      for (let idx = 0; idx < epList.length; idx++) {
+        const ep = epList[idx];
+        const id = ep.id != null ? String(ep.id).trim() : '';
+        if (!id) continue;
+        const ext = String(ep.container_extension || 'mp4').replace(/[^a-zA-Z0-9]/g, '') || 'mp4';
+        const episodeNum = Number(ep.episode_num) || idx + 1;
+        episodes.push({
+          id,
+          episodeNum,
+          title: String(ep.title || `Episódio ${episodeNum}`).trim().slice(0, 140),
+          url: `${creds.baseUrl}/series/${u}/${p}/${id}.${ext}`,
+          duration: ep.info?.duration ? String(ep.info.duration).trim().slice(0, 32) : undefined,
+          description: ep.info?.plot ? String(ep.info.plot).trim().slice(0, 800) : undefined,
+          cover: normalizeArtworkUrl(ep.info?.movie_image),
+          containerExtension: ext,
+        });
+      }
       if (episodes.length > 0) {
         seasons.push({ seasonNumber, episodes });
       }

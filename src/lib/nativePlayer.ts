@@ -3,6 +3,8 @@ import { isValidHttpUrl } from './validators';
 export interface NativeAppInfo {
   versionCode: number;
   versionName: string;
+  packageName?: string;
+  signatureSha256?: string;
 }
 
 export interface NativeDeviceIdentity {
@@ -18,6 +20,22 @@ export interface ApkDownloadProgress {
   percent: number;
   downloadedBytes: number;
   totalBytes: number;
+}
+
+export type ApkUpdateStatus =
+  | 'permission_required'
+  | 'installer_launched'
+  | 'signature_conflict'
+  | 'version_downgrade'
+  | 'unsupported';
+
+export interface ApkUpdateResult {
+  status: ApkUpdateStatus;
+  installedVersionCode?: number;
+  newVersionCode?: number;
+  newVersionName?: string;
+  savedInDownloads?: boolean;
+  message?: string;
 }
 
 interface PluginListenerHandle {
@@ -36,6 +54,9 @@ interface NativePlayerPluginBridge {
     epgNextTime?: string;
     epgProgress?: number;
     isLive?: boolean;
+    presenceCommitUrl?: string;
+    presenceDocName?: string;
+    presenceSessionStartedAtMs?: number;
   }): Promise<{ launched: boolean }>;
   fetchText?(options: { url: string }): Promise<{ status: number; body: string; finalUrl?: string }>;
   getAppInfo?(): Promise<NativeAppInfo>;
@@ -50,7 +71,19 @@ interface NativePlayerPluginBridge {
   }>;
   downloadAndInstallApk?(options: {
     url: string;
-  }): Promise<{ status: 'permission_required' | 'installer_launched' }>;
+  }): Promise<{
+    status: 'permission_required' | 'installer_launched' | 'signature_conflict' | 'version_downgrade';
+    installedVersionCode?: number;
+    newVersionCode?: number;
+    newVersionName?: string;
+    message?: string;
+  }>;
+  installPendingApk?(): Promise<{ status: 'permission_required' | 'installer_launched' }>;
+  uninstallAndReplaceApk?(): Promise<{
+    status: 'uninstall_launched';
+    savedInDownloads?: boolean;
+    message?: string;
+  }>;
   addListener?(
     eventName: 'apkDownloadProgress',
     listenerFunc: (data: ApkDownloadProgress) => void,
@@ -121,17 +154,17 @@ export async function getNativeAppInfo(): Promise<NativeAppInfo | null> {
     return {
       versionCode: Math.max(0, Math.trunc(info.versionCode)),
       versionName: typeof info.versionName === 'string' ? info.versionName : '1.0.0',
+      packageName: typeof info.packageName === 'string' ? info.packageName : undefined,
+      signatureSha256: typeof info.signatureSha256 === 'string' ? info.signatureSha256 : undefined,
     };
   } catch {
     return null;
   }
 }
 
-export async function downloadAndInstallNativeApk(
-  url: string,
-): Promise<'permission_required' | 'installer_launched' | 'unsupported'> {
+export async function downloadAndInstallNativeApk(url: string): Promise<ApkUpdateResult> {
   const bridge = getBridge();
-  if (!bridge?.downloadAndInstallApk) return 'unsupported';
+  if (!bridge?.downloadAndInstallApk) return { status: 'unsupported' };
   const trimmed = url.trim();
   let parsed: URL;
   try {
@@ -143,7 +176,44 @@ export async function downloadAndInstallNativeApk(
     throw new Error('Por segurança, o link do APK precisa começar com https://.');
   }
   const result = await bridge.downloadAndInstallApk({ url: trimmed });
+  const rawStatus = result?.status;
+  if (rawStatus === 'permission_required') return { status: 'permission_required' };
+  if (rawStatus === 'signature_conflict' || rawStatus === 'version_downgrade') {
+    return {
+      status: rawStatus,
+      installedVersionCode: result?.installedVersionCode,
+      newVersionCode: result?.newVersionCode,
+      newVersionName: result?.newVersionName,
+      message: result?.message,
+    };
+  }
+  return { status: 'installer_launched' };
+}
+
+export async function installPendingNativeApk(): Promise<
+  'permission_required' | 'installer_launched' | 'unsupported'
+> {
+  const bridge = getBridge();
+  if (!bridge?.installPendingApk) return 'unsupported';
+  const result = await bridge.installPendingApk();
   return result?.status === 'permission_required' ? 'permission_required' : 'installer_launched';
+}
+
+export async function uninstallAndReplaceNativeApk(): Promise<{
+  supported: boolean;
+  savedInDownloads: boolean;
+  message?: string;
+}> {
+  const bridge = getBridge();
+  if (!bridge?.uninstallAndReplaceApk) {
+    return { supported: false, savedInDownloads: false };
+  }
+  const result = await bridge.uninstallAndReplaceApk();
+  return {
+    supported: true,
+    savedInDownloads: Boolean(result?.savedInDownloads),
+    message: result?.message,
+  };
 }
 
 export function subscribeApkDownloadProgress(
@@ -194,6 +264,9 @@ export async function playWithNativeExoPlayer(options: {
   epgNextTime?: string;
   epgProgress?: number;
   isLive?: boolean;
+  presenceCommitUrl?: string;
+  presenceDocName?: string;
+  presenceSessionStartedAtMs?: number;
 }): Promise<boolean> {
   const bridge = getBridge();
   if (!bridge) return false;
@@ -215,6 +288,9 @@ export async function playWithNativeExoPlayer(options: {
     epgNextTime: (options.epgNextTime ?? '').trim().slice(0, 40),
     epgProgress: safeProgress,
     isLive: Boolean(options.isLive),
+    presenceCommitUrl: options.presenceCommitUrl ?? '',
+    presenceDocName: options.presenceDocName ?? '',
+    presenceSessionStartedAtMs: options.presenceSessionStartedAtMs ?? 0,
   });
   return Boolean(result?.launched);
 }

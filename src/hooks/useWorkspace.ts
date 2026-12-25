@@ -857,7 +857,7 @@ export function useWorkspace() {
     }
   }, [uid, emailVerified, isBranchSession, devices]);
 
-  // Fetch presence once devices load and refresh every 60s while tab is visible
+  // Fetch presence once devices load and refresh every 20s while tab is visible (plus on focus)
   useEffect(() => {
     if (!uid || !emailVerified || isBranchSession || devices.length === 0) return;
     void refreshPresence();
@@ -865,8 +865,19 @@ export function useWorkspace() {
       if (document.visibilityState === 'visible') {
         void refreshPresence();
       }
-    }, 60000);
-    return () => window.clearInterval(timer);
+    }, 20000);
+    const onFocusOrVis = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPresence();
+      }
+    };
+    document.addEventListener('visibilitychange', onFocusOrVis);
+    window.addEventListener('focus', onFocusOrVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
+      window.removeEventListener('focus', onFocusOrVis);
+    };
   }, [uid, emailVerified, isBranchSession, devices, refreshPresence]);
 
   // Auto-fill global DNS/playlist URL onto devices created by branch operators (who cannot read globalListPass)

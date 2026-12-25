@@ -128,7 +128,7 @@ export function OverviewView({
               Online no momento
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Aparelhos com atividade nos últimos 4 minutos e tempo na sessão atual.
+              Aparelhos com atividade nos últimos 5 minutos e tempo na sessão atual.
             </p>
           </div>
           <button
@@ -146,7 +146,7 @@ export function OverviewView({
             <p className="text-sm text-slate-400">
               {loadingPresence
                 ? 'Consultando presença dos dispositivos...'
-                : 'Nenhum MAC online nos últimos 4 minutos.'}
+                : 'Nenhum MAC online nos últimos 5 minutos.'}
             </p>
           </div>
         ) : (
@@ -158,8 +158,9 @@ export function OverviewView({
               >
                 <div className="min-w-0">
                   <p className="font-medium text-slate-100 truncate">{device.clientName}</p>
-                  <p className="text-xs font-mono text-slate-400 tabular-nums mt-0.5">
+                  <p className="text-xs font-mono text-slate-400 tabular-nums mt-0.5 truncate">
                     {device.macAddress}
+                    {presence.activeChannel ? ` · ${presence.activeChannel}` : ''}
                   </p>
                 </div>
                 <div className="text-left sm:text-right shrink-0">

@@ -60,8 +60,10 @@ import {
 import {
   downloadAndInstallNativeApk,
   getNativeAppInfo,
+  installPendingNativeApk,
   isNativeExoPlayerAvailable,
   subscribeApkDownloadProgress,
+  uninstallAndReplaceNativeApk,
   type ApkDownloadProgress,
   type NativeAppInfo,
 } from './lib/nativePlayer';
@@ -127,6 +129,10 @@ function StandalonePlayerShell({
   const [updateProgress, setUpdateProgress] = useState<ApkDownloadProgress | null>(null);
   const [updateFeedback, setUpdateFeedback] = useState('');
   const [updateError, setUpdateError] = useState('');
+  const [updateConflict, setUpdateConflict] = useState<{
+    kind: 'signature_conflict' | 'version_downgrade';
+    message: string;
+  } | null>(null);
   const [selfPixOpen, setSelfPixOpen] = useState(false);
   const [pixApprovedExpiry, setPixApprovedExpiry] = useState('');
   const [firstAccessOffer, setFirstAccessOffer] = useState<ClientPixOfferResponse | null>(null);
@@ -363,33 +369,53 @@ function StandalonePlayerShell({
     return () => window.clearInterval(timer);
   }, [firstAccessPaid, isActiveAndUnlocked, syncedConfig?.playlistUrl, syncWithPanel]);
 
-  const emitPresence = useCallback(() => {
-    if (!isActiveAndUnlocked) return;
-    void sendDevicePresenceHeartbeat(deviceIdentity, {
-      sessionStartedAtMs: sessionStartedAtRef.current,
-      activeChannel: '',
-      appMode: 'player',
-    });
-  }, [deviceIdentity, isActiveAndUnlocked]);
+  const activeChannelRef = useRef<string>('');
 
-  // Send real-time MAC presence heartbeat on unlock, visibility return, and every 2 minutes
+  const emitPresence = useCallback(
+    (channelOverride?: string) => {
+      if (!isActiveAndUnlocked) return;
+      const channel =
+        typeof channelOverride === 'string' ? channelOverride : activeChannelRef.current;
+      void sendDevicePresenceHeartbeat(deviceIdentity, {
+        sessionStartedAtMs: sessionStartedAtRef.current,
+        activeChannel: channel,
+        appMode: 'player',
+      });
+    },
+    [deviceIdentity, isActiveAndUnlocked],
+  );
+
+  const handleActiveChannelChange = useCallback(
+    (title: string) => {
+      const clean = title.trim();
+      if (activeChannelRef.current === clean) return;
+      activeChannelRef.current = clean;
+      emitPresence(clean);
+    },
+    [emitPresence],
+  );
+
+  // Send real-time MAC presence heartbeat on unlock, visibility/focus/online return, and every 45s
   useEffect(() => {
     if (!isActiveAndUnlocked) return;
     emitPresence();
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        emitPresence();
-      }
-    }, 120000);
-    const onVis = () => {
+      emitPresence();
+    }, 45000);
+    const onActive = () => {
       if (document.visibilityState === 'visible') {
         emitPresence();
       }
     };
-    document.addEventListener('visibilitychange', onVis);
+    const onOnline = () => emitPresence();
+    document.addEventListener('visibilitychange', onActive);
+    window.addEventListener('focus', onActive);
+    window.addEventListener('online', onOnline);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVis);
+      document.removeEventListener('visibilitychange', onActive);
+      window.removeEventListener('focus', onActive);
+      window.removeEventListener('online', onOnline);
     };
   }, [isActiveAndUnlocked, emitPresence]);
 
@@ -416,15 +442,23 @@ function StandalonePlayerShell({
     if (!updateUrl) return;
     setUpdateError('');
     setUpdateFeedback('');
+    setUpdateConflict(null);
     setUpdateProgress(null);
     setUpdateBusy(true);
     try {
       const outcome = await downloadAndInstallNativeApk(updateUrl);
-      if (outcome === 'permission_required') {
+      if (outcome.status === 'permission_required') {
         setUpdateFeedback(
           'Ative "Permitir desta fonte" nas configurações do Android e toque em Atualizar agora novamente.',
         );
-      } else if (outcome === 'installer_launched') {
+      } else if (outcome.status === 'signature_conflict' || outcome.status === 'version_downgrade') {
+        setUpdateConflict({
+          kind: outcome.status,
+          message:
+            outcome.message ||
+            'Foi detectada diferença de assinatura ou versão. Use a atualização limpa abaixo para instalar sem erro de conflito.',
+        });
+      } else if (outcome.status === 'installer_launched') {
         setUpdateFeedback('Download concluído. Confirme o toque em "Instalar" no aviso do Android.');
       } else {
         setUpdateFeedback('Abrindo o link da nova versão no navegador do aparelho...');
@@ -433,6 +467,58 @@ function StandalonePlayerShell({
     } catch (err) {
       setUpdateError(
         err instanceof Error ? err.message : 'Não foi possível baixar a atualização agora.',
+      );
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handleCleanReinstallApk = async () => {
+    setUpdateError('');
+    setUpdateFeedback('');
+    setUpdateBusy(true);
+    try {
+      const res = await uninstallAndReplaceNativeApk();
+      if (!res.supported) {
+        setUpdateError(
+          'Seu APK atual ainda é antigo. Desinstale-o manualmente e instale o novo pelo navegador.',
+        );
+        window.open(updateUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      setUpdateFeedback(
+        res.message ||
+          'Confirme a desinstalação da versão antiga e depois instale o novo APK salvo em Downloads.',
+      );
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível iniciar a atualização limpa agora.',
+      );
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const handleForceInstallPending = async () => {
+    setUpdateError('');
+    setUpdateFeedback('');
+    setUpdateBusy(true);
+    try {
+      const status = await installPendingNativeApk();
+      if (status === 'permission_required') {
+        setUpdateFeedback(
+          'Ative "Permitir desta fonte" nas configurações do Android e tente novamente.',
+        );
+      } else if (status === 'installer_launched') {
+        setUpdateFeedback('Abrindo o instalador do Android...');
+      } else {
+        window.open(updateUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : 'Não foi possível abrir o instalador agora.',
       );
     } finally {
       setUpdateBusy(false);
@@ -508,6 +594,37 @@ function StandalonePlayerShell({
           <p className="text-xs text-rose-300 leading-relaxed" role="alert">
             {updateError}
           </p>
+        )}
+
+        {updateConflict && (
+          <div className="rounded-xl bg-amber-950/45 border border-amber-400/35 p-3.5 space-y-2.5">
+            <p className="text-xs font-semibold text-amber-200">
+              {updateConflict.kind === 'signature_conflict'
+                ? 'Assinatura diferente detectada (evita conflito)'
+                : 'Versão anterior detectada (evita conflito)'}
+            </p>
+            <p className="text-xs text-amber-100/90 leading-relaxed">
+              {updateConflict.message}
+            </p>
+            <div className="flex flex-wrap gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={updateBusy}
+                onClick={() => void handleCleanReinstallApk()}
+                className="flex-1 min-h-[40px] px-3.5 py-2 text-xs font-semibold text-[#0B0E14] bg-amber-400 hover:bg-amber-300 rounded-lg disabled:opacity-60 cursor-pointer"
+              >
+                Atualizar sem conflito (limpar antiga)
+              </button>
+              <button
+                type="button"
+                disabled={updateBusy}
+                onClick={() => void handleForceInstallPending()}
+                className="min-h-[40px] px-3 py-2 text-xs font-medium text-slate-200 border border-white/15 hover:border-white/30 rounded-lg disabled:opacity-60 cursor-pointer"
+              >
+                Tentar direto
+              </button>
+            </div>
+          </div>
         )}
 
         <div className="flex items-center gap-2.5 pt-1">
@@ -952,6 +1069,8 @@ function StandalonePlayerShell({
             expiresAt={effectiveExpiresAt}
             onRefreshPanel={() => void syncWithPanel(true)}
             announcementsOpenTrigger={announcementsTrigger}
+            sessionStartedAtMs={sessionStartedAtRef.current}
+            onActiveChannelChange={handleActiveChannelChange}
             kioskMode
           />
         ) : (

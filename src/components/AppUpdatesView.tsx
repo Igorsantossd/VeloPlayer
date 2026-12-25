@@ -124,9 +124,7 @@ export function AppUpdatesView({ branding, deviceCount, onSave }: AppUpdatesView
             <span className="font-mono">dl=1</span>) e cole o link direto abaixo.
           </p>
           <p className="text-slate-400">
-            Cada compilação no GitHub Actions aumenta o número da versão automaticamente (use um
-            número maior que o instalado para disparar o aviso). No Android comum, após o download
-            automático o cliente apenas confirma o toque em <strong>Instalar</strong>.
+            Cada compilação no GitHub Actions usa código <span className="font-mono text-slate-200">10000 + número da execução</span> (ex.: <span className="font-mono text-slate-200">10005</span>). Use um código maior que o instalado para disparar o aviso. Se o novo APK tiver assinatura diferente da instalada, o próprio app detecta antes e oferece a <strong>atualização limpa sem conflito</strong> (salva em Downloads e remove a versão antiga).
           </p>
         </div>
       </div>
@@ -166,11 +164,11 @@ export function AppUpdatesView({ branding, deviceCount, onSave }: AppUpdatesView
                 required
                 value={versionCode}
                 onChange={(e) => setVersionCode(e.target.value)}
-                placeholder="Ex.: 2"
+                placeholder="Ex.: 10005"
                 className="w-full bg-[#0B0E14] border border-[#232A3B] focus:border-slate-500 rounded-lg px-3 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none"
               />
               <p className="text-[11px] text-slate-500 mt-1">
-                Comparado com o código real instalado no aparelho.
+                GitHub Actions gera 10000 + execução (ex.: 10001, 10002...).
               </p>
             </div>
 

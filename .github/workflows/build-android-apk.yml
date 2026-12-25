@@ -70,6 +70,7 @@ jobs:
         run: |
           mkdir -p ~/.android
           if [ ! -f ~/.android/debug.keystore ]; then
+            echo "::warning::Cache do debug.keystore nao encontrado; gerando novo keystore. Se voce ja instalou um APK anterior, o app oferecera a atualizacao limpa sem conflito."
             keytool -genkeypair -v \
               -keystore ~/.android/debug.keystore \
               -storepass android \
@@ -228,6 +229,12 @@ jobs:
               xml = xml.replace(
                 /<application(\s|>)/,
                 `<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application$1`
+              );
+            }
+            if (!xml.includes("android.permission.REQUEST_DELETE_PACKAGES")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />\n    <application$1`
               );
             }
             if (!xml.includes("android.software.leanback")) {

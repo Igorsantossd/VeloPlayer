@@ -1,14 +1,17 @@
 package com.veloplayer.app;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
-
-import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -21,6 +24,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.NetworkInterface;
 import java.net.URL;
@@ -38,6 +42,7 @@ public class NativePlayerPlugin extends Plugin {
     private static final int MAX_REDIRECTS = 6;
     private static final int MAX_RESPONSE_BYTES = 16 * 1024 * 1024; // 16 MB safety cap for M3U
     private static final long MAX_APK_BYTES = 250L * 1024L * 1024L; // 250 MB safety cap for APK
+    private static final String PENDING_APK_NAME = "veloplayer-update.apk";
     private static final ExecutorService IO_EXECUTOR = Executors.newCachedThreadPool();
 
     private boolean isValidHttpsUrl(String raw) {
@@ -66,6 +71,63 @@ public class NativePlayerPlugin extends Plugin {
                 && !host.trim().isEmpty();
     }
 
+    private File getPendingApkFile() {
+        File baseCache = getContext().getExternalCacheDir();
+        if (baseCache == null) {
+            baseCache = getContext().getCacheDir();
+        }
+        File updatesDir = new File(baseCache, "updates");
+        if (!updatesDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            updatesDir.mkdirs();
+        }
+        return new File(updatesDir, PENDING_APK_NAME);
+    }
+
+    private long getVersionCodeCompat(PackageInfo info) {
+        if (info == null) {
+            return 0L;
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : info.versionCode;
+    }
+
+    private String getFirstSignatureSha256(PackageInfo info) {
+        if (info == null) {
+            return "";
+        }
+        try {
+            Signature[] sigs = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+                sigs = info.signingInfo.hasMultipleSigners()
+                        ? info.signingInfo.getApkContentsSigners()
+                        : info.signingInfo.getSigningCertificateHistory();
+            }
+            if ((sigs == null || sigs.length == 0) && info.signatures != null) {
+                sigs = info.signatures;
+            }
+            if (sigs == null || sigs.length == 0) {
+                return "";
+            }
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.US, "%02X", b & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private int getSignatureFlags() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+    }
+
     @PluginMethod
     public void isAvailable(PluginCall call) {
         JSObject result = new JSObject();
@@ -79,19 +141,21 @@ public class NativePlayerPlugin extends Plugin {
         try {
             PackageManager pm = getContext().getPackageManager();
             String pkg = getContext().getPackageName();
-            PackageInfo info = pm.getPackageInfo(pkg, 0);
-            long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                    ? info.getLongVersionCode()
-                    : info.versionCode;
+            PackageInfo info = pm.getPackageInfo(pkg, getSignatureFlags());
+            long versionCode = getVersionCodeCompat(info);
             String versionName = info.versionName != null ? info.versionName : "1.0.0";
+            String signatureSha256 = getFirstSignatureSha256(info);
             JSObject result = new JSObject();
             result.put("versionCode", versionCode);
             result.put("versionName", versionName);
+            result.put("packageName", pkg);
+            result.put("signatureSha256", signatureSha256);
             call.resolve(result);
         } catch (Exception ex) {
             JSObject fallback = new JSObject();
             fallback.put("versionCode", 1);
             fallback.put("versionName", "1.0.0");
+            fallback.put("packageName", getContext().getPackageName());
             call.resolve(fallback);
         }
     }
@@ -233,6 +297,152 @@ public class NativePlayerPlugin extends Plugin {
         }
     }
 
+    private void launchApkInstaller(Activity activity, File readyApk, PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getContext().getPackageManager().canRequestPackageInstalls()) {
+            try {
+                Intent permIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getContext().getPackageName())
+                );
+                permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(permIntent);
+            } catch (Exception ignored) {
+                // Continue returning permission_required
+            }
+            JSObject result = new JSObject();
+            result.put("status", "permission_required");
+            call.resolve(result);
+            return;
+        }
+
+        activity.runOnUiThread(() -> {
+            try {
+                String authority = getContext().getPackageName() + ".veloplayer_updates";
+                Uri apkUri = UpdateFileProvider.getUriForFile(getContext(), authority, readyApk);
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(installIntent);
+
+                JSObject result = new JSObject();
+                result.put("status", "installer_launched");
+                call.resolve(result);
+            } catch (Exception ex) {
+                call.reject("Não foi possível abrir o instalador do Android: " + ex.getMessage());
+            }
+        });
+    }
+
+    private boolean copyFileToPublicDownloads(File sourceApk, String displayName) {
+        if (sourceApk == null || !sourceApk.exists()) {
+            return false;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContext().getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    return false;
+                }
+                try (InputStream in = new FileInputStream(sourceApk);
+                     OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null) {
+                        return false;
+                    }
+                    byte[] buffer = new byte[16384];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                }
+                ContentValues doneValues = new ContentValues();
+                doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                resolver.update(uri, doneValues, null, null);
+                return true;
+            } else {
+                File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (downloadsDir == null) {
+                    return false;
+                }
+                if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
+                    return false;
+                }
+                File dest = new File(downloadsDir, displayName);
+                try (InputStream in = new FileInputStream(sourceApk);
+                     FileOutputStream out = new FileOutputStream(dest)) {
+                    byte[] buffer = new byte[16384];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                }
+                return true;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void installPendingApk(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Atividade Android indisponível no momento.");
+            return;
+        }
+        File pending = getPendingApkFile();
+        if (!pending.exists() || !isValidApkZipHeader(pending)) {
+            call.reject("Nenhum APK baixado encontrado. Toque em Atualizar novamente.");
+            return;
+        }
+        launchApkInstaller(activity, pending, call);
+    }
+
+    @PluginMethod
+    public void uninstallAndReplaceApk(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Atividade Android indisponível no momento.");
+            return;
+        }
+        File pending = getPendingApkFile();
+        if (!pending.exists() || !isValidApkZipHeader(pending)) {
+            call.reject("Baixe a nova versão antes de fazer a atualização limpa.");
+            return;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            String displayName = "VeloPlayer-Atualizacao-" + System.currentTimeMillis() + ".apk";
+            boolean saved = copyFileToPublicDownloads(pending, displayName);
+            activity.runOnUiThread(() -> {
+                try {
+                    String pkg = getContext().getPackageName();
+                    Intent deleteIntent = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg));
+                    deleteIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(deleteIntent);
+
+                    JSObject result = new JSObject();
+                    result.put("status", "uninstall_launched");
+                    result.put("savedInDownloads", saved);
+                    result.put(
+                            "message",
+                            saved
+                                    ? "APK salvo em Downloads (" + displayName + "). Confirme a desinstalação da versão antiga e depois toque no arquivo em Downloads para instalar sem conflito."
+                                    : "Confirme a desinstalação da versão antiga e depois instale o novo APK pelo link de atualização sem conflito."
+                    );
+                    call.resolve(result);
+                } catch (Exception ex) {
+                    call.reject("Não foi possível abrir a desinstalação do Android: " + ex.getMessage());
+                }
+            });
+        });
+    }
+
     @PluginMethod
     public void downloadAndInstallApk(PluginCall call) {
         String rawUrl = call.getString("url", "");
@@ -323,16 +533,7 @@ public class NativePlayerPlugin extends Plugin {
                     return;
                 }
 
-                File baseCache = getContext().getExternalCacheDir();
-                if (baseCache == null) {
-                    baseCache = getContext().getCacheDir();
-                }
-                File updatesDir = new File(baseCache, "updates");
-                if (!updatesDir.exists() && !updatesDir.mkdirs()) {
-                    call.reject("Não foi possível criar pasta temporária para a atualização.");
-                    return;
-                }
-                outFile = new File(updatesDir, "veloplayer-update.apk");
+                outFile = getPendingApkFile();
                 if (outFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     outFile.delete();
@@ -371,23 +572,53 @@ public class NativePlayerPlugin extends Plugin {
                     return;
                 }
 
-                final File readyApk = outFile;
-                activity.runOnUiThread(() -> {
-                    try {
-                        String authority = getContext().getPackageName() + ".veloplayer_updates";
-                        Uri apkUri = UpdateFileProvider.getUriForFile(getContext(), authority, readyApk);
-                        Intent installIntent = new Intent(Intent.ACTION_VIEW);
-                        installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                        installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                        activity.startActivity(installIntent);
+                // Inspect package name, versionCode and signing certificate BEFORE launching Android installer
+                // to prevent the confusing "package conflicts with an existing package" error.
+                PackageManager pm = getContext().getPackageManager();
+                String currentPkg = getContext().getPackageName();
+                int sigFlags = getSignatureFlags();
+                PackageInfo installedInfo = pm.getPackageInfo(currentPkg, sigFlags);
+                PackageInfo archiveInfo = pm.getPackageArchiveInfo(outFile.getAbsolutePath(), sigFlags);
 
-                        JSObject result = new JSObject();
-                        result.put("status", "installer_launched");
-                        call.resolve(result);
-                    } catch (Exception ex) {
-                        call.reject("Não foi possível abrir o instalador do Android: " + ex.getMessage());
-                    }
-                });
+                if (archiveInfo != null && archiveInfo.packageName != null
+                        && !archiveInfo.packageName.equals(currentPkg)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                    call.reject("O APK baixado pertence a outro aplicativo (" + archiveInfo.packageName + ").");
+                    return;
+                }
+
+                long installedCode = getVersionCodeCompat(installedInfo);
+                long newCode = getVersionCodeCompat(archiveInfo);
+                String newVersionName = (archiveInfo != null && archiveInfo.versionName != null)
+                        ? archiveInfo.versionName
+                        : "";
+                String installedSig = getFirstSignatureSha256(installedInfo);
+                String newSig = getFirstSignatureSha256(archiveInfo);
+
+                if (!installedSig.isEmpty() && !newSig.isEmpty() && !installedSig.equals(newSig)) {
+                    JSObject conflict = new JSObject();
+                    conflict.put("status", "signature_conflict");
+                    conflict.put("installedVersionCode", installedCode);
+                    conflict.put("newVersionCode", newCode);
+                    conflict.put("newVersionName", newVersionName);
+                    conflict.put("message", "O novo APK usa uma assinatura diferente da versão instalada. Para evitar erro de conflito do Android, faça a atualização limpa (salvamos o novo APK em Downloads e abrimos a desinstalação da versão antiga).");
+                    call.resolve(conflict);
+                    return;
+                }
+
+                if (newCode > 0 && newCode < installedCode) {
+                    JSObject downgrade = new JSObject();
+                    downgrade.put("status", "version_downgrade");
+                    downgrade.put("installedVersionCode", installedCode);
+                    downgrade.put("newVersionCode", newCode);
+                    downgrade.put("newVersionName", newVersionName);
+                    downgrade.put("message", "A versão baixada (" + newCode + ") é anterior à instalada (" + installedCode + "). Para instalar sem erro de conflito, use a atualização limpa.");
+                    call.resolve(downgrade);
+                    return;
+                }
+
+                launchApkInstaller(activity, outFile, call);
             } catch (Exception ex) {
                 if (outFile != null && outFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
@@ -531,6 +762,12 @@ public class NativePlayerPlugin extends Plugin {
         int epgProgress = Math.max(0, Math.min(100, call.getInt("epgProgress", 0)));
         boolean isLive = Boolean.TRUE.equals(call.getBoolean("isLive", false));
         boolean coverFit = !Boolean.FALSE.equals(call.getBoolean("coverFit", true));
+        String presenceCommitUrl = call.getString("presenceCommitUrl", "");
+        String presenceDocName = call.getString("presenceDocName", "");
+        Double presenceStartedDouble = call.getDouble("presenceSessionStartedAtMs", 0.0);
+        long presenceStartedMs = presenceStartedDouble != null && Double.isFinite(presenceStartedDouble)
+                ? (long) presenceStartedDouble.doubleValue()
+                : 0L;
 
         if (!isValidHttpUrl(rawUrl)) {
             call.reject("Apenas URLs HTTP ou HTTPS válidas podem ser abertas no player nativo.");
@@ -557,6 +794,12 @@ public class NativePlayerPlugin extends Plugin {
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_PROGRESS, epgProgress);
                 intent.putExtra(NativePlayerActivity.EXTRA_IS_LIVE, isLive);
                 intent.putExtra(NativePlayerActivity.EXTRA_COVER_FIT, coverFit);
+                if (presenceCommitUrl != null && !presenceCommitUrl.trim().isEmpty()
+                        && presenceDocName != null && !presenceDocName.trim().isEmpty()) {
+                    intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_COMMIT_URL, presenceCommitUrl.trim());
+                    intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_DOC_NAME, presenceDocName.trim());
+                    intent.putExtra(NativePlayerActivity.EXTRA_PRESENCE_SESSION_START_MS, presenceStartedMs);
+                }
                 activity.startActivity(intent);
 
                 JSObject result = new JSObject();

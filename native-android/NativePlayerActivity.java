@@ -48,17 +48,25 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -75,6 +83,10 @@ public class NativePlayerActivity extends AppCompatActivity {
     public static final String EXTRA_EPG_NEXT_TIME = "veloplayer_extra_epg_next_time";
     public static final String EXTRA_EPG_PROGRESS = "veloplayer_extra_epg_progress";
     public static final String EXTRA_IS_LIVE = "veloplayer_extra_is_live";
+    public static final String EXTRA_PRESENCE_COMMIT_URL = "veloplayer_extra_presence_commit_url";
+    public static final String EXTRA_PRESENCE_DOC_NAME = "veloplayer_extra_presence_doc_name";
+    public static final String EXTRA_PRESENCE_SESSION_START_MS = "veloplayer_extra_presence_session_start_ms";
+    private static final long PRESENCE_INTERVAL_MS = 45000L;
 
     private static final int[] RESIZE_MODES = new int[] {
             AspectRatioFrameLayout.RESIZE_MODE_FILL,
@@ -151,6 +163,20 @@ public class NativePlayerActivity extends AppCompatActivity {
     private int resizeModeIndex = 0;
     private long savedPositionMs = 0L;
 
+    private String presenceCommitUrl = "";
+    private String presenceDocName = "";
+    private long presenceSessionStartMs = 0L;
+    private static final ExecutorService PRESENCE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private final Runnable presenceTickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            sendNativePresenceHeartbeat();
+            if (!isFinishing() && !isDestroyed()) {
+                hudHandler.postDelayed(this, PRESENCE_INTERVAL_MS);
+            }
+        }
+    };
+
     private List<PlaybackAttempt> attempts = new ArrayList<>();
     private int currentAttemptIndex = 0;
     private int probeGeneration = 0;
@@ -186,6 +212,18 @@ public class NativePlayerActivity extends AppCompatActivity {
                 ? Math.max(0, Math.min(100, intent.getIntExtra(EXTRA_EPG_PROGRESS, 0)))
                 : 0;
         streamIsLive = intent != null && intent.getBooleanExtra(EXTRA_IS_LIVE, false);
+        presenceCommitUrl = intent != null && intent.getStringExtra(EXTRA_PRESENCE_COMMIT_URL) != null
+                ? intent.getStringExtra(EXTRA_PRESENCE_COMMIT_URL).trim()
+                : "";
+        presenceDocName = intent != null && intent.getStringExtra(EXTRA_PRESENCE_DOC_NAME) != null
+                ? intent.getStringExtra(EXTRA_PRESENCE_DOC_NAME).trim()
+                : "";
+        presenceSessionStartMs = intent != null
+                ? intent.getLongExtra(EXTRA_PRESENCE_SESSION_START_MS, 0L)
+                : 0L;
+        if (presenceSessionStartMs <= 0L) {
+            presenceSessionStartMs = System.currentTimeMillis();
+        }
         boolean initialCoverFit = intent == null || intent.getBooleanExtra(EXTRA_COVER_FIT, true);
         resizeModeIndex = initialCoverFit ? 0 : 2;
 
@@ -1468,10 +1506,88 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
     }
 
+    private void startPresenceHeartbeatLoop() {
+        hudHandler.removeCallbacks(presenceTickRunnable);
+        if (presenceCommitUrl.isEmpty() || presenceDocName.isEmpty()) {
+            return;
+        }
+        hudHandler.post(presenceTickRunnable);
+    }
+
+    private void stopPresenceHeartbeatLoop() {
+        hudHandler.removeCallbacks(presenceTickRunnable);
+    }
+
+    private void sendNativePresenceHeartbeat() {
+        if (presenceCommitUrl.isEmpty() || presenceDocName.isEmpty()) {
+            return;
+        }
+        if (!presenceCommitUrl.toLowerCase(Locale.US).startsWith("https://")) {
+            return;
+        }
+        final String endpoint = presenceCommitUrl;
+        final String docName = presenceDocName;
+        final long startedMs = Math.min(presenceSessionStartMs, System.currentTimeMillis());
+        final long sessionMinutes = Math.max(0L, Math.min(10080L, (System.currentTimeMillis() - startedMs) / 60000L));
+        final String activeChannel = streamTitle != null
+                ? streamTitle.trim().substring(0, Math.min(streamTitle.trim().length(), 120))
+                : "";
+
+        PRESENCE_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                iso.setTimeZone(TimeZone.getTimeZone("UTC"));
+                String startedIso = iso.format(new Date(startedMs));
+
+                JSONObject fields = new JSONObject();
+                fields.put("sessionStartedAt", new JSONObject().put("timestampValue", startedIso));
+                fields.put("sessionMinutes", new JSONObject().put("integerValue", String.valueOf(sessionMinutes)));
+                fields.put("activeChannel", new JSONObject().put("stringValue", activeChannel));
+                fields.put("appMode", new JSONObject().put("stringValue", "player"));
+
+                JSONObject update = new JSONObject();
+                update.put("name", docName);
+                update.put("fields", fields);
+
+                JSONObject transform = new JSONObject();
+                transform.put("fieldPath", "lastSeenAt");
+                transform.put("setToServerValue", "REQUEST_TIME");
+
+                JSONObject write = new JSONObject();
+                write.put("update", update);
+                write.put("updateTransforms", new JSONArray().put(transform));
+
+                JSONObject body = new JSONObject();
+                body.put("writes", new JSONArray().put(write));
+
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                byte[] payloadBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payloadBytes);
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+                // Non-fatal background heartbeat
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
         initPlayer();
+        startPresenceHeartbeatLoop();
     }
 
     @Override
@@ -1482,11 +1598,13 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (player == null) {
             initPlayer();
         }
+        startPresenceHeartbeatLoop();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        stopPresenceHeartbeatLoop();
         hudHandler.removeCallbacks(hideHudRunnable);
         hudHandler.removeCallbacks(progressTickRunnable);
         if (player != null) {
@@ -1497,11 +1615,13 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
+        stopPresenceHeartbeatLoop();
         releasePlayer();
     }
 
     @Override
     protected void onDestroy() {
+        stopPresenceHeartbeatLoop();
         releasePlayer();
         super.onDestroy();
     }

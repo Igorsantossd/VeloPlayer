@@ -196,6 +196,23 @@ export function BranchPortalView({ member, userEmail, onLogout }: BranchPortalVi
   useEffect(() => {
     if (!member.active || devices.length === 0) return;
     void refreshPresence();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshPresence();
+      }
+    }, 20000);
+    const onFocusOrVis = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPresence();
+      }
+    };
+    document.addEventListener('visibilitychange', onFocusOrVis);
+    window.addEventListener('focus', onFocusOrVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
+      window.removeEventListener('focus', onFocusOrVis);
+    };
   }, [member.active, devices, refreshPresence]);
 
   const stats = useMemo(() => {
