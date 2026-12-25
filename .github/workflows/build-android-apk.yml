@@ -451,9 +451,15 @@ jobs:
             echo "VELOPLAYER_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
             echo "signed_release=true" >> "$GITHUB_OUTPUT"
             echo "Release signing configured from GitHub Secrets."
-            CERT_SHA256="$(keytool -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | awk '/SHA256:/ {print $2; exit}' | tr -d ':' | tr 'a-f' 'A-F')"
-            echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
-            echo "Pinned release cert SHA-256: $CERT_SHA256"
+            KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" 2>&1 || true)"
+            CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+            if [ -n "$CERT_SHA256" ]; then
+              echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+              echo "Pinned release cert SHA-256: $CERT_SHA256"
+            else
+              echo "::warning::Nao foi possivel extrair SHA256 do keystore de release."
+              echo "VELOPLAYER_EXPECTED_CERT_SHA256=" >> "$GITHUB_ENV"
+            fi
           elif [ "$SET_COUNT" -gt 0 ]; then
             echo "ERRO: Apenas $SET_COUNT de 4 secrets de assinatura foram definidos (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
             echo "Configure todos os 4 para evitar conflito de pacote em atualizacoes."
@@ -461,9 +467,15 @@ jobs:
           else
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
             echo "No release keystore secrets set — using persistent cached debug keystore."
-            CERT_SHA256="$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | awk '/SHA256:/ {print $2; exit}' | tr -d ':' | tr 'a-f' 'A-F')"
-            echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
-            echo "Pinned debug cert SHA-256: $CERT_SHA256"
+            KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)"
+            CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+            if [ -n "$CERT_SHA256" ]; then
+              echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+              echo "Pinned debug cert SHA-256: $CERT_SHA256"
+            else
+              echo "::warning::Nao foi possivel extrair SHA256 do debug.keystore."
+              echo "VELOPLAYER_EXPECTED_CERT_SHA256=" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Build Android APK
