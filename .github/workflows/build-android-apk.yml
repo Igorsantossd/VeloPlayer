@@ -107,6 +107,8 @@ jobs:
           cp native-android/NativePlayerPlugin.java android/app/src/main/java/com/veloplayer/app/NativePlayerPlugin.java
           cp native-android/NativePlayerActivity.java android/app/src/main/java/com/veloplayer/app/NativePlayerActivity.java
           cp native-android/UpdateFileProvider.java android/app/src/main/java/com/veloplayer/app/UpdateFileProvider.java
+          cp native-android/AppIntegrityGuard.java android/app/src/main/java/com/veloplayer/app/AppIntegrityGuard.java
+          cp native-android/proguard-rules.pro android/app/proguard-rules.pro
 
           # Apply official VeloPlayer app icons & Android TV Leanback banner
           find android/app/src/main/res -type f \( -name "ic_launcher*" -o -name "tv_banner*" \) -delete
@@ -133,6 +135,10 @@ jobs:
               "public class MainActivity extends BridgeActivity {",
               "    @Override",
               "    public void onCreate(Bundle savedInstanceState) {",
+              "        if (!AppIntegrityGuard.enforce(this)) {",
+              "            super.onCreate(savedInstanceState);",
+              "            return;",
+              "        }",
               "        registerPlugin(NativePlayerPlugin.class);",
               "        super.onCreate(savedInstanceState);",
               "        enableImmersiveFullscreen();",
@@ -141,6 +147,9 @@ jobs:
               "    @Override",
               "    public void onResume() {",
               "        super.onResume();",
+              "        if (!AppIntegrityGuard.enforce(this)) {",
+              "            return;",
+              "        }",
               "        enableImmersiveFullscreen();",
               "    }",
               "",
@@ -249,6 +258,14 @@ jobs:
                 `<application android:usesCleartextTraffic="true"$1`
               );
             }
+            if (xml.includes("android:allowBackup=\"true\"")) {
+              xml = xml.replace(/android:allowBackup="true"/g, "android:allowBackup=\"false\"");
+            } else if (!xml.includes("android:allowBackup=")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:allowBackup="false"$1`
+              );
+            }
             if (!xml.includes("android:banner=")) {
               xml = xml.replace(
                 /<application(\s|>)/,
@@ -343,9 +360,42 @@ jobs:
                 "",
               ].join("\n");
               gradle = gradle.replace(/(android\s*\{)/, `$1\n${signingBlock}`);
+              if (/buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?minifyEnabled\s+false/.test(gradle)) {
+                gradle = gradle.replace(/(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)minifyEnabled\s+false/, "$1minifyEnabled true");
+              } else if (!/buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?minifyEnabled\s+true/.test(gradle)) {
+                gradle = gradle.replace(/(buildTypes\s*\{[\s\S]*?release\s*\{)/, `$1\n            minifyEnabled true`);
+              }
               gradle = gradle.replace(
                 /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
-                `$1\n            if (System.getenv("VELOPLAYER_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            debuggable false`
+                `$1\n            if (System.getenv("VELOPLAYER_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            debuggable false\n            shrinkResources true\n            buildConfigField "boolean", "STRICT_INTEGRITY", "true"`
+              );
+              gradle = gradle.replace(
+                /(buildTypes\s*\{[\s\S]*?debug\s*\{)/,
+                `$1\n            buildConfigField "boolean", "STRICT_INTEGRITY", "false"`
+              );
+              if (!/buildTypes\s*\{[\s\S]*?debug\s*\{/.test(gradle)) {
+                gradle = gradle.replace(
+                  /(buildTypes\s*\{)/,
+                  `$1\n        debug {\n            buildConfigField "boolean", "STRICT_INTEGRITY", "false"\n        }`
+                );
+              }
+              if (!/release\s*\{[\s\S]*?proguardFiles/.test(gradle)) {
+                gradle = gradle.replace(
+                  /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+                  `$1\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"`
+                );
+              }
+            }
+            if (!gradle.includes("buildFeatures")) {
+              gradle = gradle.replace(
+                /(android\s*\{)/,
+                `$1\n    buildFeatures {\n        buildConfig true\n    }\n`
+              );
+            }
+            if (!gradle.includes("EXPECTED_CERT_SHA256")) {
+              gradle = gradle.replace(
+                /(defaultConfig\s*\{)/,
+                `$1\n        buildConfigField "String", "EXPECTED_CERT_SHA256", "\\"" + (System.getenv("VELOPLAYER_EXPECTED_CERT_SHA256") ?: "") + "\\""\n        buildConfigField "boolean", "STRICT_INTEGRITY", "false"`
               );
             }
             const runNumber = Math.max(1, parseInt(process.env.GITHUB_RUN_NUMBER || "1", 10) || 1);
@@ -401,7 +451,9 @@ jobs:
             echo "VELOPLAYER_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
             echo "signed_release=true" >> "$GITHUB_OUTPUT"
             echo "Release signing configured from GitHub Secrets."
-            keytool -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | grep -E "SHA256:|Valid from:" || true
+            CERT_SHA256="$(keytool -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | awk '/SHA256:/ {print $2; exit}' | tr -d ':' | tr 'a-f' 'A-F')"
+            echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+            echo "Pinned release cert SHA-256: $CERT_SHA256"
           elif [ "$SET_COUNT" -gt 0 ]; then
             echo "ERRO: Apenas $SET_COUNT de 4 secrets de assinatura foram definidos (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
             echo "Configure todos os 4 para evitar conflito de pacote em atualizacoes."
@@ -409,6 +461,9 @@ jobs:
           else
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
             echo "No release keystore secrets set — using persistent cached debug keystore."
+            CERT_SHA256="$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | awk '/SHA256:/ {print $2; exit}' | tr -d ':' | tr 'a-f' 'A-F')"
+            echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+            echo "Pinned debug cert SHA-256: $CERT_SHA256"
           fi
 
       - name: Build Android APK
@@ -565,9 +620,10 @@ jobs:
             exit 1
           fi
 
-          # Apply official VP Admin icons
+          # Apply official VP Admin icons & R8 obfuscation rules
           find android/app/src/main/res -type f -name "ic_launcher*" -delete
           cp -r native-admin/res/. android/app/src/main/res/
+          cp native-admin/proguard-rules.pro android/app/proguard-rules.pro
 
           node -e '
             const fs = require("fs");
@@ -628,6 +684,14 @@ jobs:
                 `<application android:taskAffinity="${ADMIN_ID}"$1`
               );
             }
+            if (xml.includes("android:allowBackup=\"true\"")) {
+              xml = xml.replace(/android:allowBackup="true"/g, "android:allowBackup=\"false\"");
+            } else if (!xml.includes("android:allowBackup=")) {
+              xml = xml.replace(
+                /<application(\s|>)/,
+                `<application android:allowBackup="false"$1`
+              );
+            }
             if (/android:name="\.MainActivity"/.test(xml) && !/android:name="\.MainActivity"[^>]*android:screenOrientation=/.test(xml)) {
               xml = xml.replace(
                 /(<activity[^>]*android:name="\.MainActivity")/,
@@ -674,9 +738,26 @@ jobs:
                 "",
               ].join("\n");
               gradle = gradle.replace(/(android\s*\{)/, `$1\n${signingBlock}`);
+              if (/buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?minifyEnabled\s+false/.test(gradle)) {
+                gradle = gradle.replace(/(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)minifyEnabled\s+false/, "$1minifyEnabled true");
+              } else if (!/buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?minifyEnabled\s+true/.test(gradle)) {
+                gradle = gradle.replace(/(buildTypes\s*\{[\s\S]*?release\s*\{)/, `$1\n            minifyEnabled true`);
+              }
               gradle = gradle.replace(
                 /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
-                `$1\n            if (System.getenv("ADMIN_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            debuggable false`
+                `$1\n            if (System.getenv("ADMIN_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }\n            debuggable false\n            shrinkResources true`
+              );
+              if (!/release\s*\{[\s\S]*?proguardFiles/.test(gradle)) {
+                gradle = gradle.replace(
+                  /(buildTypes\s*\{[\s\S]*?release\s*\{)/,
+                  `$1\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"`
+                );
+              }
+            }
+            if (!gradle.includes("buildFeatures")) {
+              gradle = gradle.replace(
+                /(android\s*\{)/,
+                `$1\n    buildFeatures {\n        buildConfig true\n    }\n`
               );
             }
             const runNumber = Math.max(1, parseInt(process.env.GITHUB_RUN_NUMBER || "1", 10) || 1);

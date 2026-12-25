@@ -130,9 +130,21 @@ public class NativePlayerPlugin extends Plugin {
 
     @PluginMethod
     public void isAvailable(PluginCall call) {
+        AppIntegrityGuard.Result integrity = AppIntegrityGuard.verify(getContext());
         JSObject result = new JSObject();
-        result.put("available", true);
+        result.put("available", integrity.valid);
         result.put("engine", "exoplayer-media3");
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void verifyAppIntegrity(PluginCall call) {
+        AppIntegrityGuard.Result integrity = AppIntegrityGuard.verify(getContext());
+        JSObject result = new JSObject();
+        result.put("valid", integrity.valid);
+        result.put("reason", integrity.reason);
+        result.put("packageName", integrity.packageName);
+        result.put("signatureSha256", integrity.signatureSha256);
         call.resolve(result);
     }
 
@@ -445,6 +457,11 @@ public class NativePlayerPlugin extends Plugin {
 
     @PluginMethod
     public void downloadAndInstallApk(PluginCall call) {
+        AppIntegrityGuard.Result integrity = AppIntegrityGuard.verify(getContext());
+        if (!integrity.valid) {
+            call.reject(integrity.reason);
+            return;
+        }
         String rawUrl = call.getString("url", "");
         if (!isValidHttpsUrl(rawUrl)) {
             call.reject("Por segurança, o link do APK precisa começar com https://.");
@@ -650,6 +667,11 @@ public class NativePlayerPlugin extends Plugin {
 
     @PluginMethod
     public void fetchText(PluginCall call) {
+        AppIntegrityGuard.Result integrity = AppIntegrityGuard.verify(getContext());
+        if (!integrity.valid) {
+            call.reject(integrity.reason);
+            return;
+        }
         String rawUrl = call.getString("url", "");
         if (!isValidHttpUrl(rawUrl)) {
             call.reject("URL inválida. Use apenas links http:// ou https://.");
@@ -752,6 +774,11 @@ public class NativePlayerPlugin extends Plugin {
 
     @PluginMethod
     public void play(PluginCall call) {
+        AppIntegrityGuard.Result integrity = AppIntegrityGuard.verify(getContext());
+        if (!integrity.valid) {
+            call.reject(integrity.reason);
+            return;
+        }
         String rawUrl = call.getString("url", "");
         String title = call.getString("title", "Reprodução");
         String group = call.getString("group", "");
@@ -760,10 +787,10 @@ public class NativePlayerPlugin extends Plugin {
         String epgNext = call.getString("epgNext", "");
         String epgNextTime = call.getString("epgNextTime", "");
         int epgProgress = Math.max(0, Math.min(100, call.getInt("epgProgress", 0)));
-        String epgScheduleJson = call.getString("epgScheduleJson", "");
-        if (epgScheduleJson != null && epgScheduleJson.length() > 16384) {
-            epgScheduleJson = "";
-        }
+        String rawEpgScheduleJson = call.getString("epgScheduleJson", "");
+        final String epgScheduleJson = (rawEpgScheduleJson != null && rawEpgScheduleJson.length() <= 16384)
+                ? rawEpgScheduleJson
+                : "";
         boolean isLive = Boolean.TRUE.equals(call.getBoolean("isLive", false));
         boolean coverFit = !Boolean.FALSE.equals(call.getBoolean("coverFit", true));
         String presenceCommitUrl = call.getString("presenceCommitUrl", "");
@@ -796,7 +823,7 @@ public class NativePlayerPlugin extends Plugin {
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT, epgNext != null ? epgNext : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_NEXT_TIME, epgNextTime != null ? epgNextTime : "");
                 intent.putExtra(NativePlayerActivity.EXTRA_EPG_PROGRESS, epgProgress);
-                intent.putExtra(NativePlayerActivity.EXTRA_EPG_SCHEDULE_JSON, epgScheduleJson != null ? epgScheduleJson : "");
+                intent.putExtra(NativePlayerActivity.EXTRA_EPG_SCHEDULE_JSON, epgScheduleJson);
                 intent.putExtra(NativePlayerActivity.EXTRA_IS_LIVE, isLive);
                 intent.putExtra(NativePlayerActivity.EXTRA_COVER_FIT, coverFit);
                 if (presenceCommitUrl != null && !presenceCommitUrl.trim().isEmpty()

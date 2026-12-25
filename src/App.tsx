@@ -72,6 +72,10 @@ import {
   type NativeAppInfo,
 } from './lib/nativePlayer';
 import { daysUntilIso, formatIsoPtBr } from './lib/validators';
+import {
+  checkStandaloneClientIntegrity,
+  installClientInspectionShield,
+} from './lib/appIntegrity';
 import { useWorkspace } from './hooks/useWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthGate } from './components/AuthGate';
@@ -145,8 +149,23 @@ function StandalonePlayerShell({
   const [firstAccessPaid, setFirstAccessPaid] = useState(false);
   const [clientGeo, setClientGeo] = useState<ClientGeoInfo | null>(null);
   const [accessBlockedReason, setAccessBlockedReason] = useState('');
+  const [integrityError, setIntegrityError] = useState('');
   const [firstAccessBackdropFailed, setFirstAccessBackdropFailed] = useState(false);
   const nativeUpdaterAvailable = useMemo(() => isNativeExoPlayerAvailable(), []);
+
+  useEffect(() => {
+    let active = true;
+    const removeShield = installClientInspectionShield();
+    void checkStandaloneClientIntegrity().then((verdict) => {
+      if (active && !verdict.valid) {
+        setIntegrityError(verdict.reason || 'Aplicativo não oficial ou modificado.');
+      }
+    });
+    return () => {
+      active = false;
+      removeShield();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -247,7 +266,7 @@ function StandalonePlayerShell({
   const isExpired = syncedConfig ? daysUntilIso(effectiveExpiresAt) < 0 : false;
   const isRegionOrIpBlocked = Boolean(accessBlockedReason);
   const isActiveAndUnlocked = Boolean(
-    syncedConfig && !isSuspended && !isExpired && !isRegionOrIpBlocked,
+    syncedConfig && !isSuspended && !isExpired && !isRegionOrIpBlocked && !integrityError,
   );
   const canSelfRenewPix = Boolean(
     syncedConfig && syncedConfig.pixEnabled && !isSuspended && !isRegionOrIpBlocked,
@@ -738,6 +757,23 @@ function StandalonePlayerShell({
       </div>
     </div>
   ) : null;
+
+  if (integrityError) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-[#03060C] text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl border border-rose-500/35 bg-[#0A1120]/95 p-6 text-center space-y-3 shadow-2xl">
+          <div className="mx-auto w-12 h-12 rounded-full bg-rose-500/15 border border-rose-500/40 flex items-center justify-center text-rose-400">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h1 className="text-lg font-semibold text-white">Aplicativo não autorizado</h1>
+          <p className="text-sm text-slate-300 leading-relaxed">{integrityError}</p>
+          <p className="text-xs text-slate-500">
+            Instale apenas a versão oficial distribuída pelo administrador.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   // Futuristic First-Access / Activation / Lock screen (landscape, admin-updatable backdrop)
   if (!isActiveAndUnlocked) {

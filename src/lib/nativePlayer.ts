@@ -7,6 +7,13 @@ export interface NativeAppInfo {
   signatureSha256?: string;
 }
 
+export interface NativeIntegrityResult {
+  valid: boolean;
+  reason?: string;
+  packageName?: string;
+  signatureSha256?: string;
+}
+
 export interface NativeDeviceIdentity {
   macAddress: string;
   deviceKey: string;
@@ -90,6 +97,12 @@ interface NativePlayerPluginBridge {
     listenerFunc: (data: ApkDownloadProgress) => void,
   ): Promise<PluginListenerHandle> | PluginListenerHandle;
   isAvailable(): Promise<{ available: boolean; engine?: string }>;
+  verifyAppIntegrity?(): Promise<{
+    valid?: boolean;
+    reason?: string;
+    packageName?: string;
+    signatureSha256?: string;
+  }>;
 }
 
 interface CapacitorWindow extends Window {
@@ -110,6 +123,24 @@ function getBridge(): NativePlayerPluginBridge | null {
 
 export function isNativeExoPlayerAvailable(): boolean {
   return Boolean(getBridge());
+}
+
+export async function verifyNativeAppIntegrity(): Promise<NativeIntegrityResult> {
+  const bridge = getBridge();
+  if (!bridge?.verifyAppIntegrity) {
+    return { valid: true };
+  }
+  try {
+    const res = await bridge.verifyAppIntegrity();
+    return {
+      valid: res?.valid !== false,
+      reason: typeof res?.reason === 'string' ? res.reason : undefined,
+      packageName: typeof res?.packageName === 'string' ? res.packageName : undefined,
+      signatureSha256: typeof res?.signatureSha256 === 'string' ? res.signatureSha256 : undefined,
+    };
+  } catch {
+    return { valid: false, reason: 'Não foi possível validar a integridade do aplicativo.' };
+  }
 }
 
 export async function getNativeDeviceIdentity(): Promise<NativeDeviceIdentity | null> {

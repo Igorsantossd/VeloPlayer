@@ -216,6 +216,9 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!AppIntegrityGuard.enforce(this)) {
+            return;
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         Intent intent = getIntent();
@@ -1739,6 +1742,9 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!AppIntegrityGuard.enforce(this)) {
+            return;
+        }
         enterImmersiveMode();
         updateVolumeDisplay();
         if (player == null) {
