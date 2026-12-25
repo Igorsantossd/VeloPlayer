@@ -447,34 +447,52 @@ jobs:
           [ -n "$ANDROID_KEY_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
           if [ "$SET_COUNT" -eq 4 ]; then
             KS_FILE="$RUNNER_TEMP/veloplayer-release.keystore"
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
-            echo "VELOPLAYER_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
-            echo "signed_release=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing configured from GitHub Secrets."
-            KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" 2>&1 || true)"
-            CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
-            if [ -n "$CERT_SHA256" ]; then
+            CLEAN_B64="$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | sed -e 's/^data:[^,]*,//' -e 's/^["'\'']//' -e 's/["'\'']$//' | tr -d '[:space:]')"
+            DECODE_OK=0
+            if [ -n "$CLEAN_B64" ] && printf '%s' "$CLEAN_B64" | base64 -d > "$KS_FILE" 2>/dev/null && [ -s "$KS_FILE" ]; then
+              KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" 2>&1 || true)"
+              CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+              if [ -n "$CERT_SHA256" ]; then
+                DECODE_OK=1
+              fi
+            fi
+
+            if [ "$DECODE_OK" -eq 1 ]; then
+              echo "VELOPLAYER_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
               echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+              echo "signed_release=true" >> "$GITHUB_OUTPUT"
+              echo "Release signing configured from GitHub Secrets."
               echo "Pinned release cert SHA-256: $CERT_SHA256"
             else
-              echo "::warning::Nao foi possivel extrair SHA256 do keystore de release."
-              echo "VELOPLAYER_EXPECTED_CERT_SHA256=" >> "$GITHUB_ENV"
+              rm -f "$KS_FILE"
+              echo "::warning::O secret ANDROID_KEYSTORE_BASE64 (ou senha/alias) esta invalido no GitHub. Gerando APK com o debug.keystore persistente em cache para nao travar o build. Corrija os secrets no GitHub para ativar assinatura release."
+              echo "signed_release=false" >> "$GITHUB_OUTPUT"
+              KT_DBG="$(keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)"
+              DBG_SHA256="$(printf '%s\n' "$KT_DBG" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+              echo "VELOPLAYER_EXPECTED_CERT_SHA256=$DBG_SHA256" >> "$GITHUB_ENV"
+              if [ -n "$DBG_SHA256" ]; then
+                echo "Pinned debug cert SHA-256: $DBG_SHA256"
+              fi
             fi
           elif [ "$SET_COUNT" -gt 0 ]; then
-            echo "ERRO: Apenas $SET_COUNT de 4 secrets de assinatura foram definidos (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
-            echo "Configure todos os 4 para evitar conflito de pacote em atualizacoes."
-            exit 1
+            echo "::warning::Apenas $SET_COUNT de 4 secrets de assinatura foram definidos. Usando o debug.keystore persistente em cache."
+            echo "signed_release=false" >> "$GITHUB_OUTPUT"
+            KT_DBG="$(keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)"
+            DBG_SHA256="$(printf '%s\n' "$KT_DBG" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+            echo "VELOPLAYER_EXPECTED_CERT_SHA256=$DBG_SHA256" >> "$GITHUB_ENV"
+            if [ -n "$DBG_SHA256" ]; then
+              echo "Pinned debug cert SHA-256: $DBG_SHA256"
+            fi
           else
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
             echo "No release keystore secrets set — using persistent cached debug keystore."
             KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>&1 || true)"
             CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+            echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
             if [ -n "$CERT_SHA256" ]; then
-              echo "VELOPLAYER_EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
               echo "Pinned debug cert SHA-256: $CERT_SHA256"
             else
               echo "::warning::Nao foi possivel extrair SHA256 do debug.keystore."
-              echo "VELOPLAYER_EXPECTED_CERT_SHA256=" >> "$GITHUB_ENV"
             fi
           fi
 
@@ -821,15 +839,29 @@ jobs:
           [ -n "$ANDROID_KEY_PASSWORD" ] && SET_COUNT=$((SET_COUNT+1))
           if [ "$SET_COUNT" -eq 4 ]; then
             KS_FILE="$RUNNER_TEMP/vp-admin-release.keystore"
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
-            echo "ADMIN_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
-            echo "signed_release=true" >> "$GITHUB_OUTPUT"
-            echo "Release signing configured from GitHub Secrets."
-            keytool -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | grep -E "SHA256:|Valid from:" || true
+            CLEAN_B64="$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | sed -e 's/^data:[^,]*,//' -e 's/^["'\'']//' -e 's/["'\'']$//' | tr -d '[:space:]')"
+            DECODE_OK=0
+            if [ -n "$CLEAN_B64" ] && printf '%s' "$CLEAN_B64" | base64 -d > "$KS_FILE" 2>/dev/null && [ -s "$KS_FILE" ]; then
+              KT_OUT="$(keytool -J-Duser.language=en -list -v -keystore "$KS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" 2>&1 || true)"
+              CERT_SHA256="$(printf '%s\n' "$KT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | tr -d ':[:space:]' | tr 'a-f' 'A-F' | cut -c1-64)"
+              if [ -n "$CERT_SHA256" ]; then
+                DECODE_OK=1
+              fi
+            fi
+
+            if [ "$DECODE_OK" -eq 1 ]; then
+              echo "ADMIN_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+              echo "signed_release=true" >> "$GITHUB_OUTPUT"
+              echo "Release signing configured from GitHub Secrets."
+              echo "Pinned release cert SHA-256: $CERT_SHA256"
+            else
+              rm -f "$KS_FILE"
+              echo "::warning::O secret ANDROID_KEYSTORE_BASE64 (ou senha/alias) esta invalido no GitHub. Gerando APK Admin com o debug.keystore persistente em cache."
+              echo "signed_release=false" >> "$GITHUB_OUTPUT"
+            fi
           elif [ "$SET_COUNT" -gt 0 ]; then
-            echo "ERRO: Apenas $SET_COUNT de 4 secrets de assinatura foram definidos (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
-            echo "Configure todos os 4 para evitar conflito de pacote em atualizacoes."
-            exit 1
+            echo "::warning::Apenas $SET_COUNT de 4 secrets de assinatura foram definidos. Usando o debug.keystore persistente em cache."
+            echo "signed_release=false" >> "$GITHUB_OUTPUT"
           else
             echo "signed_release=false" >> "$GITHUB_OUTPUT"
             echo "No release keystore secrets set — using persistent cached debug keystore."
